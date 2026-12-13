@@ -504,9 +504,16 @@ export async function stream(args){
         SourceList.parse('Playlist', raw),
       );
     }
-    String source = input.trim(), sub = '', url = source;
+    String source = githubLocation(raw), sub = '';
     String? releaseNotes, releaseTag;
-    if (Directory(source).existsSync()) {
+    // Windows rejects URLs as file names. Leave drive paths and UNC shares
+    // to the local file system, and validate explicit URLs below.
+    final location = Uri.tryParse(source);
+    final localType =
+        location != null && location.hasScheme && location.hasAuthority
+        ? null
+        : await FileSystemEntity.type(source);
+    if (localType == FileSystemEntityType.directory) {
       final root = Directory(source).absolute;
       final files = <String, Uint8List>{};
       int total = 0;
@@ -525,16 +532,15 @@ export async function stream(args){
     Uint8List bytes;
     Uri? remote;
     File? local;
-    if (File(source).existsSync()) {
-      if (await File(source).length() > maxBody) {
+    if (localType == FileSystemEntityType.file) {
+      local = File(source).absolute;
+      if (await local.length() > maxBody) {
         throw const FormatException('Package too large');
       }
-      local = File(source).absolute;
       source = local.path;
       bytes = await local.readAsBytes();
     } else {
-      source = githubLocation(source);
-      url = source;
+      var url = source;
       final match = RegExp(r'^(?:https?://)?(?:www\.)?github\.com/(.+)$')
           .firstMatch(source);
       final pieces = (match?[1] ?? source).split('/');

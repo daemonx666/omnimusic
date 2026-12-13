@@ -2,7 +2,7 @@
 
 OmniMusic 是一款以本地曲库为主的开源音乐播放器。无需注册，可离线播放，也能按需连接个人音乐服务器、安装第三方插件或在局域网内共享歌曲。Flutter 工程覆盖 macOS、Android、Windows 和 iOS，各端验收状态见[平台记录](docs/platforms.md)。
 
-当前为开发版，尚未正式发布。首版、路线图第二和第三批以及五项优先功能已经接入。主机扩展回归 164 项通过，零跳过。两台 Android 模拟器通过独立虚拟 Wi-Fi 验证了配对、离线歌单合并、双向接力和共享撤权。
+当前为开发版，尚未正式发布。首版、路线图第二和第三批以及五项优先功能已经接入。首次推送前的主机扩展回归通过 164 项，零跳过。Windows 路径修复后，本机默认回归通过 128 项，另有 6 项需要额外环境。两台 Android 模拟器通过独立虚拟 Wi-Fi 验证了配对、离线歌单合并、双向接力和共享撤权。
 
 Android 已构建 ARM64 和三架构通用版的 Debug、Profile 与未签名 Release。两种 Profile 均在 ARM64 模拟器上启动。5000 首混合曲库冷重开后，亮屏播放的 59 次采样均低于 120 MB，从唱片页锁屏 1809.72 秒，66 次换曲未发现停播。锁屏 PSS 中位 124.06 MB、峰值 125.86 MB，超过 120 MB 目标。macOS Release 和 iOS 无签名 Release 已在 GitHub Actions 构建通过。四端构建结果见[远程工作流](https://github.com/daemonx666/omnimusic/actions/workflows/verify.yml)。实体设备验收尚未完成。
 

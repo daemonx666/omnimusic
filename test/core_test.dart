@@ -8,6 +8,7 @@ import 'package:omnimusic/core/library/scanner.dart';
 import 'package:omnimusic/core/sync/journal.dart';
 import 'package:omnimusic/core/transfer/identity.dart';
 import 'package:omnimusic/core/transfer/lan.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   test(
@@ -43,8 +44,8 @@ void main() {
     'WAV import and LRC, unchanged scan, missing folder preserves mapping',
     () async {
       final root = Directory.systemTemp.createTempSync('omni-scan');
-      final dir = Directory('${root.path}/music')..createSync();
-      final music = File('${dir.path}/test.wav');
+      final dir = Directory(p.join(root.path, 'music'))..createSync();
+      final music = File(p.join(dir.path, 'test.wav'));
       final bytes = ByteData(8044);
       void ascii(int start, String key) =>
           bytes.buffer.asUint8List().setAll(start, key.codeUnits);
@@ -61,7 +62,7 @@ void main() {
       ascii(36, 'data');
       bytes.setUint32(40, 8000, Endian.little);
       music.writeAsBytesSync(bytes.buffer.asUint8List());
-      File('${dir.path}/test.lrc').writeAsStringSync('[00:01]A');
+      File(p.join(dir.path, 'test.lrc')).writeAsStringSync('[00:01]A');
       final db = Store.memory();
       addTearDown(db.close);
       final scanner = Scanner(db, root.path);
@@ -71,7 +72,7 @@ void main() {
         (await db.rows('SELECT lyrics FROM files')).single['lyrics'],
         '[00:01]A',
       );
-      dir.renameSync('${root.path}/moved');
+      dir.renameSync(p.join(root.path, 'moved'));
       await expectLater(
         scanner.scan(dir.path),
         throwsA(isA<FileSystemException>()),

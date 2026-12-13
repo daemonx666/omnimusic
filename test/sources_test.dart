@@ -38,6 +38,27 @@ void main() {
       'https://audio.example.com/radio?format=mp3',
     );
   });
+  test(
+    'source URLs bypass local path handling and keep HTTPS checks',
+    () async {
+      final media = await Bundle.load(
+        'github.com/musician/album/blob/main/track.ogg?raw=1',
+      );
+      expect(
+        media.displaySource,
+        'https://raw.githubusercontent.com/musician/album/main/track.ogg',
+      );
+      expect(media.catalog!.domains, ['raw.githubusercontent.com']);
+      for (final invalid in [
+        'http://audio.example/track.mp3?key=private',
+        'https://user:password@audio.example/track.flac',
+        'file:///Music/local.wav',
+      ]) {
+        await expectLater(Bundle.load(invalid), throwsFormatException);
+      }
+    },
+  );
+
   test('detect M3U, PLS, JSON and direct media without executing code', () async {
     final bundle = await Bundle.load(
       '#EXTM3U\n#PLAYLIST:Demo\n#EXTINF:31,Blue\nhttps://audio.example/1.mp3?auth=private\nhttps://audio.example/1.mp3?auth=private\nhttp://bad/a\nfile:///no',
@@ -117,6 +138,7 @@ void main() {
     f.writeAsStringSync('export const stream=()=>({});');
     final pkg = await Bundle.load(manifest.path);
     expect(pkg.capabilities, ['stream']);
+    expect((await Bundle.load(dir.path)).checksum, pkg.checksum);
     final more = Bundle('remote', {
       'plugin.json': utf8.encode(
         '{"id":"test","name":"Test","version":"2.0.0","main":"source.js","permissions":{"network":["new.test"]}}',

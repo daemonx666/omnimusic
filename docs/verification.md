@@ -10,7 +10,9 @@
 
 ## 主机回归
 
-Apple M3、16 GiB 内存。静态分析、87 份 Dart 文件格式和语义颜色规则检查均通过。启用原生 QuickJS、libmpv、PCM 捕获、FFmpeg、已核验外部插件、真实服务及官方 LocalSend 核心后，最新主机用例 **164 项通过，0 跳过**，耗时 71 秒。另用默认配置运行，127 项通过、6 项跳过，耗时 39 秒。默认跳过的 WebDAV、RSS、Jellyfin、Navidrome 与两项官方 LocalSend 核心用例均已在扩展组执行。两组有重叠，不能相加。操作实际 Android 应用的测试另列。
+Apple M3、16 GiB 内存。静态分析、87 份 Dart 文件格式和语义颜色规则检查均通过。启用原生 QuickJS、libmpv、PCM 捕获、FFmpeg、已核验外部插件、真实服务及官方 LocalSend 核心后，首次推送前的主机扩展回归 **164 项通过，0 跳过**，耗时 71 秒。另用默认配置运行，127 项通过、6 项跳过，耗时 39 秒。默认跳过的 WebDAV、RSS、Jellyfin、Navidrome 与两项官方 LocalSend 核心用例均已在扩展组执行。两组有重叠，不能相加。操作实际 Android 应用的测试另列。
+
+修复 Windows 音源地址处理后，默认组在本机通过 128 项，6 项因环境条件跳过。新增用例核对无协议前缀的 GitHub 文件链接及不安全输入拒绝，另核对本地目录与清单文件的导入摘要。使用真实 GitHub 网络分别复验网易云 0.1.14 和荔枝 1.1.0，仓库短名与完整链接的包摘要一致，安装后重载均通过。
 
 Android ARM64 构建、模拟器互测与扫描器检查完成。[首次远程构建](https://github.com/daemonx666/omnimusic/actions/runs/49064143964/job/150922406825)的 macOS 任务通过了分析、格式检查、127 项默认测试（另有 6 项因环境条件跳过）和原生桥校验，生成了 macOS Release 应用（86.7 MB）和 iOS 无签名 Release 应用（40.4 MB）。实体设备网络与音频仍未验收。复测命令和环境见[平台说明](platforms.md)。此前绘制调整版的[曲库首页](evidence/android35-delivery-home.png)与[播放页](evidence/android35-delivery-player.png)使用混合曲库。[远程曲库](evidence/android35-shared.png)来自双端验证。
 
