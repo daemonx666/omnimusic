@@ -252,3 +252,4 @@
 - [首次推送](https://github.com/daemonx666/omnimusic/actions/runs/49064143964)的 Linux 和 macOS 任务通过。Android Debug 包上传至工作流，macOS Release 和 iOS 无签名 Release 构建成功。
 - Windows 先后补齐 Flutter 解压依赖和 MSVC 的原生内存对齐兼容处理。随后[运行测试](https://github.com/daemonx666/omnimusic/actions/runs/49065830441/job/150927799049)暴露出在线地址被当作文件路径及扫描测试混用路径分隔符的问题。导入时先区分链接与本地文件，测试使用系统路径拼接，保留四种窗口的预览与敏感参数隐藏断言。
 - 修复后本机静态分析、格式、主题颜色和原生回调检查通过。默认回归 128 项通过、6 项需额外环境。两个 GitHub 插件的真实导入与重载复测通过。最新各端结果见[工作流](https://github.com/daemonx666/omnimusic/actions/workflows/verify.yml)。
+- [Windows 复测](https://github.com/daemonx666/omnimusic/actions/runs/49066639737/job/150930409588)的 128 项默认用例通过，6 项按环境跳过，已恢复此前失败的 6 项。实际 DLL 完成 1024 次回调释放和 1024 次拒绝，无遗漏、错配。随后 Release 构建遇到 MSVC STL1011，已仅为桌面主程序启用 C++20 标准协程。

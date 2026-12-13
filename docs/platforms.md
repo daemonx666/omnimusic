@@ -5,7 +5,7 @@
 - Android：播放通知及媒体按键使用 audio_service；下载时前台服务保活，下载由 Dart 执行，系统结束进程后不保证继续下载。默认目录为应用专属目录；用户可通过系统目录选择器授权导出副本到公共目录。导出只接受应用私有文件，名称冲突时另取名称；失败时保留已创建的不完整副本。系统和第三方文档提供程序的授权、重名及中断行为仍需设备验证。Android 15 的数据同步前台服务受系统时间限制，超时后服务停止，下载不保证继续。本机应用使用 Android SDK 36、NDK 29.0.14206865。部分依赖另外请求 SDK 35、Build Tools 36.0.0 和 NDK 28.2.13676358，需要对应组件及既有许可。
 - macOS：安全作用域书签保存用户选定目录；原生浮动歌词可拖动。沙盒授权、后台播放及系统媒体控制需签名应用验证。
 - iOS 声明了音频后台模式、相机和局域网权限，使用系统选择器提供的安全作用域书签，并提供空间查询。默认禁用外部 JavaScript，可使用数据清单和皮肤。后台下载仍由应用管理，系统挂起进程后不保证继续。设备、组播授权和签名发布均未验证。
-- Windows：原生系统媒体控件提供播放、暂停、上一首、下一首、停止事件和曲目文字、进度及封面。原生浮动歌词可拖动，提供磁盘空间查询。尚未在 Windows 实机编译或验证。
+- Windows：原生系统媒体控件提供播放、暂停、上一首、下一首、停止事件和曲目文字、进度及封面。原生浮动歌词可拖动，提供磁盘空间查询。云端已在 Windows 运行默认测试和原生 DLL 检查。桌面交互仍需实机验证。
 
 安全存储使用平台钥匙串或凭据管理器。Android 默认安全存储数据排除自动备份与设备迁移，普通应用数据仍遵循系统备份策略；自定义安全存储命名空间需要相应调整排除规则。迁移设备后需要重新输入凭据。
 
@@ -31,11 +31,13 @@ flutter build macos --release
 flutter build ios --release --no-codesign
 ```
 
-Windows 需要已安装 Visual Studio 桌面 C++ 工作负载的主机，在项目根目录执行。
+Windows 需要 Visual Studio 的桌面 C++ 工作负载和支持 C++20 的工具集。主程序的 C++/WinRT 媒体控制使用[标准协程](https://learn.microsoft.com/en-us/cpp/build/reference/await-enable-coroutine-support?view=msvc-170)，由 MSVC [报告所选标准](https://learn.microsoft.com/en-us/cpp/build/reference/zc-cplusplus?view=msvc-170)。插件沿用各自的编译选项。在项目根目录执行。
 
 ```powershell
 flutter doctor -v
 flutter pub get --enforce-lockfile
+flutter test --no-pub --reporter expanded
+python -B tool/check_plugin_bridge.py build/native_assets/windows/omni_js.dll
 flutter build windows --release
 ```
 
