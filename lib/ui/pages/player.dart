@@ -1,0 +1,736 @@
+part of '../shell.dart';
+
+extension _Player on _Shell {
+  Widget cover(Song? s, double side) {
+    final path = s?.cover;
+    final fallback = DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [c.coverAccent, c.primary, c.text],
+        ),
+      ),
+      child: Center(
+        child: Icon(
+          Icons.album_rounded,
+          size: side * .55,
+          color: c.onPrimary.withValues(alpha: .78),
+        ),
+      ),
+    );
+    return SizedBox.square(
+      dimension: side,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(
+          math.min(side * .17, a.skin.radius),
+        ),
+        child: path == null
+            ? fallback
+            : Image.file(
+                File(path),
+                fit: BoxFit.cover,
+                cacheWidth: (side * 2).ceil(),
+                errorBuilder: (_, _, _) => fallback,
+              ),
+      ),
+    );
+  }
+
+  void toggle() {
+    if (d.current == null) return;
+    if (d.playing) {
+      d.pause();
+    } else {
+      d.play();
+    }
+  }
+
+  Widget playKey({double size = 40}) {
+    final file = a.skin.icons[d.playing ? 'pause' : 'play'];
+    return SizedBox.square(
+      dimension: size,
+      child: IconButton.filled(
+        padding: EdgeInsets.zero,
+        onPressed: d.current == null ? null : toggle,
+        tooltip: d.playing ? t('暂停', 'Pause') : t('播放', 'Play'),
+        icon: file == null
+            ? Icon(
+                d.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                size: size * .7,
+              )
+            : SvgPicture.file(File(file), width: size * .6),
+      ),
+    );
+  }
+
+  Widget controls({bool large = false}) => Row(
+    mainAxisSize: MainAxisSize.min,
+    mainAxisAlignment: MainAxisAlignment.center,
+    children: [
+      icon(
+        [
+          Icons.arrow_right_alt,
+          Icons.repeat,
+          Icons.repeat_one,
+          Icons.shuffle,
+        ][d.mode.index],
+        () => d.setMode(Mode.values[(d.mode.index + 1) % Mode.values.length]),
+        [
+          t('顺序', 'In order'),
+          t('列表循环', 'Repeat'),
+          t('单曲循环', 'Repeat one'),
+          t('随机', 'Shuffle'),
+        ][d.mode.index],
+        color: d.mode == Mode.normal ? c.textSecondary : c.primary,
+      ),
+      icon(
+        Icons.skip_previous_rounded,
+        d.skipToPrevious,
+        t('上一首', 'Previous'),
+        size: large ? 36 : 25,
+      ),
+      playKey(size: large ? 58 : 36),
+      icon(
+        Icons.skip_next_rounded,
+        d.skipToNext,
+        t('下一首', 'Next'),
+        size: large ? 36 : 25,
+      ),
+      icon(Icons.queue_music_rounded, queue, t('播放队列', 'Queue')),
+    ],
+  );
+  Widget timeline() => ListenableBuilder(
+    listenable: Listenable.merge([d.position, d.length]),
+    builder: (_, _) {
+      final end = d.length.value.inMilliseconds,
+          ms = d.position.value.inMilliseconds;
+      return Row(
+        children: [
+          text(timeLabel(ms), size: 11, color: c.textSecondary),
+          Expanded(
+            child: SizedBox(
+              height: 20,
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 3,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 5,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 12,
+                  ),
+                ),
+                child: Slider(
+                  value: ms.clamp(0, math.max(0, end)).toDouble(),
+                  max: math.max(end, 1).toDouble(),
+                  onChanged: end == 0
+                      ? null
+                      : (v) => d.position.value = Duration(
+                          milliseconds: v.round(),
+                        ),
+                  onChangeEnd: (v) => d.seek(Duration(milliseconds: v.round())),
+                ),
+              ),
+            ),
+          ),
+          text(timeLabel(end), size: 11, color: c.textSecondary),
+        ],
+      );
+    },
+  );
+  Widget playerBar() {
+    final s = d.current, phone = mobile;
+    return GestureDetector(
+      onVerticalDragEnd: phone && s != null
+          ? (event) {
+              if ((event.primaryVelocity ?? 0) < -320) nowPlaying();
+            }
+          : null,
+      onHorizontalDragEnd: phone
+          ? (e) {
+              if ((e.primaryVelocity ?? 0) < 0) {
+                d.skipToNext();
+              } else {
+                d.skipToPrevious();
+              }
+            }
+          : null,
+      child: Container(
+        height: phone ? 60 : 72,
+        padding: EdgeInsets.symmetric(horizontal: phone ? 12 : 20),
+        decoration: BoxDecoration(
+          color: c.surface,
+          border: Border(top: BorderSide(color: c.border)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              flex: 3,
+              child: InkWell(
+                onTap: s == null ? null : nowPlaying,
+                child: Row(
+                  children: [
+                    Hero(tag: 'cover', child: cover(s, 44)),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          text(
+                            s?.title ?? t('尚未播放', 'Not playing'),
+                            bold: true,
+                          ),
+                          if (s != null)
+                            text(s.artist, size: 12, color: c.textSecondary),
+                        ],
+                      ),
+                    ),
+                    if (!phone && s != null) heart(s),
+                  ],
+                ),
+              ),
+            ),
+            if (phone) ...[
+              playKey(size: 34),
+              icon(Icons.queue_music, queue, t('播放队列', 'Queue')),
+            ] else ...[
+              Expanded(
+                flex: 4,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [controls(), timeline()],
+                ),
+              ),
+              Expanded(
+                flex: 3,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    if (s != null)
+                      Flexible(
+                        child: text(
+                          s.quality ??
+                              s.meta['format']?.toString().toUpperCase() ??
+                              a.sourceName(s),
+                          size: 11,
+                          color: c.primary,
+                        ),
+                      ),
+                    icon(
+                      Icons.lyrics_outlined,
+                      s == null ? null : nowPlaying,
+                      t('歌词', 'Lyrics'),
+                    ),
+                    icon(
+                      d.volume > 0
+                          ? Icons.volume_up_outlined
+                          : Icons.volume_off,
+                      () => d.setVolume(d.volume > 0 ? 0 : 85),
+                      t('音量', 'Volume'),
+                    ),
+                    Flexible(
+                      child: Slider(
+                        value: d.volume,
+                        max: 100,
+                        onChanged: d.setVolume,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  void queue() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => ListenableBuilder(
+        listenable: a,
+        builder: (_, _) => SizedBox(
+          height: MediaQuery.sizeOf(ctx).height * .65,
+          child: Column(
+            children: [
+              ListTile(
+                title: text(
+                  '${t("播放队列", "Queue")}   ${d.tracks.length}',
+                  size: 18,
+                  bold: true,
+                ),
+                trailing: icon(Icons.clear_all, () async {
+                  await d.edit((q) => q.clear());
+                  if (ctx.mounted) Navigator.pop(ctx);
+                }, t('清空队列', 'Clear queue')),
+              ),
+              Expanded(
+                child: ReorderableListView.builder(
+                  buildDefaultDragHandles: false,
+                  itemCount: d.tracks.length,
+                  onReorderItem: (from, to) =>
+                      d.edit((q) => q.insert(to, q.removeAt(from))),
+                  itemBuilder: (_, i) {
+                    final s = d.tracks[i];
+                    return ListTile(
+                      key: ValueKey('$i-${s.key}'),
+                      leading: cover(s, 38),
+                      title: text(
+                        s.title,
+                        color: d.index == i ? c.primary : c.text,
+                      ),
+                      subtitle: text(s.artist, size: 12),
+                      onTap: () => d.select(i),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          icon(
+                            Icons.close,
+                            () => d.edit((q) => q.removeAt(i)),
+                            t('移除', 'Remove'),
+                          ),
+                          ReorderableDragStartListener(
+                            index: i,
+                            child: const Icon(Icons.drag_handle),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void nowPlaying() {
+    Navigator.push(
+      context,
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 340),
+        transitionsBuilder: (_, animation, _, child) => SlideTransition(
+          position: animation.drive(
+            Tween(
+              begin: const Offset(0, 1),
+              end: Offset.zero,
+            ).chain(CurveTween(curve: Curves.easeOutCubic)),
+          ),
+          child: child,
+        ),
+        pageBuilder: (ctx, _, _) => ListenableBuilder(
+          listenable: a,
+          builder: (_, _) {
+            final s = d.current;
+            if (s == null) return Scaffold(appBar: AppBar());
+            final disc = LayoutBuilder(
+              builder: (_, bounds) => Center(
+                child: _Vinyl(
+                  playing: d.playing,
+                  side: math.min(
+                    430,
+                    math.min(bounds.maxWidth * .9, bounds.maxHeight * .9),
+                  ),
+                  art: (size) => cover(s, size),
+                ),
+              ),
+            );
+            final lines = _Lyrics(a, t('暂无歌词', 'No lyrics available'));
+            return Scaffold(
+              body: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (s.cover != null)
+                    ImageFiltered(
+                      imageFilter: ui.ImageFilter.blur(sigmaX: 45, sigmaY: 45),
+                      child: Image.file(
+                        File(s.cover!),
+                        fit: BoxFit.cover,
+                        opacity: const AlwaysStoppedAnimation(.25),
+                        cacheWidth: 320,
+                        errorBuilder: (_, _, _) =>
+                            ColoredBox(color: c.primarySoft),
+                      ),
+                    )
+                  else
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [c.primarySoft, c.background],
+                        ),
+                      ),
+                    ),
+                  SafeArea(
+                    child: GestureDetector(
+                      onVerticalDragEnd: (e) {
+                        if ((e.primaryVelocity ?? 0) > 340) Navigator.pop(ctx);
+                      },
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: mobile ? 20 : 44,
+                          vertical: 14,
+                        ),
+                        child: Column(
+                          children: [
+                            Row(
+                              children: [
+                                icon(
+                                  Icons.keyboard_arrow_down,
+                                  () => Navigator.pop(ctx),
+                                  t('收起', 'Close'),
+                                  size: 30,
+                                ),
+                                Expanded(
+                                  child: Column(
+                                    children: [
+                                      text(s.title, bold: true, size: 18),
+                                      text(s.artist, color: c.textSecondary),
+                                    ],
+                                  ),
+                                ),
+                                heart(s),
+                                icon(
+                                  d.stopAfterTrack || d.sleepUntil != null
+                                      ? Icons.bedtime
+                                      : Icons.tune_rounded,
+                                  () => playbackOptions(s),
+                                  t('播放与歌词', 'Playback and lyrics'),
+                                ),
+                                icon(
+                                  Icons.more_horiz,
+                                  () => menu(s),
+                                  t('更多', 'More'),
+                                ),
+                              ],
+                            ),
+                            Expanded(
+                              child: mobile
+                                  ? PageView(children: [disc, lines])
+                                  : Row(
+                                      children: [
+                                        Expanded(child: disc),
+                                        Expanded(child: lines),
+                                      ],
+                                    ),
+                            ),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 650),
+                              child: timeline(),
+                            ),
+                            const SizedBox(height: 10),
+                            controls(large: true),
+                            if (mobile)
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceEvenly,
+                                children: [
+                                  if (a.downloads.downloadable(s))
+                                    icon(
+                                      Icons.download_outlined,
+                                      () => guard(() => a.downloads.add(s)),
+                                      nav[5].$2,
+                                    ),
+                                  if (s.path != null)
+                                    icon(
+                                      Icons.devices,
+                                      () => guard(() => sendFiles([s])),
+                                      nav[6].$2,
+                                    ),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _Grooves extends CustomPainter {
+  const _Grooves(this.color);
+  final Color color;
+
+  @override
+  void paint(ui.Canvas canvas, Size size) {
+    final brush = ui.Paint()
+      ..color = color
+      ..style = ui.PaintingStyle.stroke
+      ..strokeWidth = 1;
+    final center = size.center(Offset.zero);
+    for (int i = 0; i < 28; i++) {
+      final radius = size.shortestSide * (.488 - i * .007) - .5;
+      if (radius > 0) canvas.drawCircle(center, radius, brush);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Grooves oldDelegate) => oldDelegate.color != color;
+}
+
+class _Vinyl extends StatefulWidget {
+  final bool playing;
+  final double side;
+  final Widget Function(double) art;
+  const _Vinyl({required this.playing, required this.side, required this.art});
+  @override
+  State<_Vinyl> createState() => _VinylState();
+}
+
+class _VinylState extends State<_Vinyl> with WidgetsBindingObserver {
+  static const _period = Duration(milliseconds: 50);
+  static const _revolution = Duration(seconds: 24);
+  final _turns = ValueNotifier(0.0);
+  late final spin = Animation<double>.fromValueListenable(_turns);
+  Timer? _pulse;
+  bool _visible = false;
+  bool _active = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final binding = WidgetsBinding.instance;
+    binding.addObserver(this);
+    _active = binding.lifecycleState == AppLifecycleState.resumed;
+  }
+
+  void syncSpin() {
+    if (!widget.playing || !_visible || !_active) {
+      _pulse?.cancel();
+      _pulse = null;
+      return;
+    }
+    if (_pulse != null) return;
+    // The label moves only 0.75 degrees in 50 ms. Don't schedule a frame
+    // on every display refresh. Timer.tick counts missed intervals too.
+    final start = _turns.value;
+    final steps = _revolution.inMilliseconds ~/ _period.inMilliseconds;
+    _pulse = Timer.periodic(_period, (timer) {
+      _turns.value = (start + (timer.tick % steps) / steps) % 1.0;
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _active = state == AppLifecycleState.resumed;
+    syncSpin();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible =
+        !MediaQuery.disableAnimationsOf(context) &&
+        TickerMode.valuesOf(context).enabled;
+    syncSpin();
+  }
+
+  @override
+  void didUpdateWidget(_Vinyl old) {
+    super.didUpdateWidget(old);
+    if (old.playing != widget.playing) syncSpin();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pulse?.cancel();
+    _turns.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.omni,
+        side = widget.side,
+        base = OmniColors.dark.background,
+        shine = OmniColors.dark.textDisabled;
+    return SizedBox.square(
+      dimension: side,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          // The record is circular, so its grooves, highlights and cast
+          // shadow stay in place. Only the smaller label repaints as it spins.
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: c.shadow,
+                    blurRadius: 34,
+                    offset: const Offset(0, 18),
+                  ),
+                ],
+                gradient: SweepGradient(
+                  colors: [base, shine, base, base, shine, base, base],
+                  stops: const [0, .11, .22, .47, .61, .72, 1],
+                ),
+              ),
+              child: CustomPaint(
+                painter: _Grooves(base.withValues(alpha: .38)),
+              ),
+            ),
+          ),
+          Center(
+            child: Hero(
+              tag: 'cover',
+              child: SizedBox.square(
+                dimension: side * .56,
+                child: RepaintBoundary(
+                  child: ClipOval(
+                    child: RotationTransition(
+                      turns: spin,
+                      child: widget.art(side * .56),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: -side * .05,
+            right: side * .1,
+            child: AnimatedRotation(
+              turns: widget.playing ? .065 : -.02,
+              alignment: Alignment.topCenter,
+              duration: const Duration(milliseconds: 450),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.radio_button_checked,
+                    color: c.primary,
+                    size: side * .09,
+                  ),
+                  Container(
+                    width: side * .016,
+                    height: side * .23,
+                    color: c.textSecondary,
+                  ),
+                  Container(
+                    height: side * .09,
+                    width: side * .035,
+                    color: c.primary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Lyrics extends StatefulWidget {
+  final Workspace app;
+  final String empty;
+  const _Lyrics(this.app, this.empty);
+  @override
+  State<_Lyrics> createState() => _LyricsState();
+}
+
+class _LyricsState extends State<_Lyrics> {
+  final scroll = ScrollController();
+  int current = -2;
+  @override
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = widget.app, c = context.omni;
+    if (a.lyrics.isEmpty) return Center(child: Text(widget.empty));
+    return LayoutBuilder(
+      builder: (_, box) => ValueListenableBuilder(
+        valueListenable: a.deck.position,
+        builder: (_, pos, _) {
+          final ms = pos.inMilliseconds - a.lyricOffset,
+              idx = Lyric.active(a.lyrics, ms);
+          if (current != idx) {
+            current = idx;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (scroll.hasClients) {
+                scroll.animateTo(
+                  (idx * 80.0).clamp(0, scroll.position.maxScrollExtent),
+                  duration: const Duration(milliseconds: 360),
+                  curve: Curves.easeOut,
+                );
+              }
+            });
+          }
+          return ListView.builder(
+            controller: scroll,
+            itemExtent: 80,
+            padding: EdgeInsets.symmetric(
+              vertical: math.max(0, (box.maxHeight - 80) / 2),
+            ),
+            itemCount: a.lyrics.length,
+            itemBuilder: (_, i) {
+              final l = a.lyrics[i], on = i == idx;
+              return InkWell(
+                onTap: () => a.deck.seek(
+                  Duration(milliseconds: math.max(0, l.ms + a.lyricOffset)),
+                ),
+                child: Center(
+                  child: AnimatedDefaultTextStyle(
+                    style: TextStyle(
+                      fontSize: on ? 21 : 16,
+                      color: on ? c.primary : c.textSecondary,
+                      fontWeight: on ? FontWeight.w700 : FontWeight.w400,
+                    ),
+                    duration: const Duration(milliseconds: 200),
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          if (!on || l.words.isEmpty)
+                            TextSpan(text: l.text)
+                          else
+                            for (final word in l.words)
+                              TextSpan(
+                                text: word['text'],
+                                style: TextStyle(
+                                  color: ms >= word['start']
+                                      ? c.primary
+                                      : c.textSecondary,
+                                ),
+                              ),
+                          if (a.translation && l.translation.isNotEmpty)
+                            TextSpan(
+                              text: '\n${l.translation}',
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                        ],
+                      ),
+                      textAlign: TextAlign.center,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}

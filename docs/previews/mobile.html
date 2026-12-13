@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OmniMusic 手机端界面稿</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 13px/1.45 var(--font); color: var(--text); background: color-mix(in srgb, var(--background) 70%, #888 30%); -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+.board { display: grid; grid-template-columns: repeat(auto-fill, 320px); gap: 34px 30px; justify-content: center; padding: 56px 24px 48px; }
+.shot h4 { margin: 0 0 10px; font-size: 13px; color: var(--text); font-weight: 600; }
+.shot h4 small { color: var(--text-secondary); font-weight: 400; margin-left: 6px; }
+.phone { width: 320px; height: 680px; border-radius: 38px; background: var(--background); border: 8px solid #111; box-shadow: 0 20px 50px rgba(0,0,0,.25); overflow: hidden; position: relative; display: flex; flex-direction: column; }
+.status { height: 34px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; font-size: 12px; font-weight: 600; }
+.island { width: 86px; height: 24px; background: #000; border-radius: 14px; }
+.scroll { flex: 1; overflow: hidden; padding: 0 16px; }
+.appbar { display: flex; align-items: center; gap: 10px; height: 44px; }
+.appbar h1 { font-size: 22px; margin: 0; }
+.appbar .sp { flex: 1; }
+.icon-btn { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; color: var(--text-secondary); }
+.searchbox { display: flex; align-items: center; gap: 8px; height: 36px; border-radius: 18px; background: var(--surface-variant); padding: 0 12px; color: var(--text-secondary); margin: 4px 0 12px; }
+.searchbox svg { width: 17px; height: 17px; }
+.searchbox b { color: var(--text); font-weight: 400; }
+.sec { display: flex; align-items: center; margin: 14px 0 8px; font-weight: 700; font-size: 16px; }
+.sec small { margin-left: auto; font-weight: 400; font-size: 12px; color: var(--text-secondary); }
+.hs { display: grid; grid-auto-flow: column; grid-auto-columns: 112px; gap: 12px; overflow: hidden; }
+.cd .cover { aspect-ratio: 1; border-radius: var(--radius); box-shadow: 0 6px 14px var(--shadow); }
+.cd .t { margin-top: 6px; font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cd .s { font-size: 11px; color: var(--text-secondary); }
+.quick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.qk { display: flex; align-items: center; gap: 8px; background: var(--surface); border-radius: 10px; padding: 6px; font-size: 12px; font-weight: 600; box-shadow: 0 1px 0 var(--border); }
+.qk .cover { width: 34px; height: 34px; border-radius: 7px; flex: none; }
+.tag { display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 500; background: var(--primary-soft); color: var(--primary); white-space: nowrap; }
+.tag.gray { background: var(--surface-variant); color: var(--text-secondary); }
+.tag.err { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.tag.warn { background: color-mix(in srgb, var(--warning) 15%, transparent); color: var(--warning); }
+
+.row { display: flex; align-items: center; gap: 10px; height: 54px; }
+.row .no { width: 18px; text-align: center; color: var(--text-disabled); font-size: 12px; }
+.row .cover { width: 42px; height: 42px; border-radius: 8px; flex: none; }
+.row .b { flex: 1; min-width: 0; }
+.row .t { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .s { font-size: 11px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; gap: 4px; align-items: center; }
+.row.cur .t { color: var(--primary); }
+.row.miss .t, .row.miss .s { color: var(--text-disabled); }
+.row .more { color: var(--text-disabled); }
+
+.mine-card { display: flex; align-items: center; gap: 12px; background: var(--surface); border-radius: var(--radius-lg); padding: 12px; box-shadow: 0 1px 0 var(--border); }
+.mine-card .av { width: 46px; height: 46px; border-radius: 50%; }
+.grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; background: var(--surface); border-radius: var(--radius-lg); padding: 12px 6px; margin-top: 10px; box-shadow: 0 1px 0 var(--border); }
+.grid4 button { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; color: var(--text-secondary); }
+.grid4 .ic { width: 38px; height: 38px; border-radius: 12px; background: var(--primary-soft); color: var(--primary); display: grid; place-items: center; }
+.tabs { display: flex; gap: 18px; margin: 12px 0 4px; }
+.tabs span { color: var(--text-secondary); font-size: 14px; position: relative; padding-bottom: 6px; }
+.tabs span.on { color: var(--text); font-weight: 700; }
+.tabs span.on::after { content: ""; position: absolute; left: 25%; right: 25%; bottom: 0; height: 3px; border-radius: 2px; background: var(--primary); }
+
+/* 迷你播放条 + 底部标签栏 */
+.mini { flex: none; margin: 0 8px 6px; height: 52px; border-radius: 14px; background: var(--surface); box-shadow: 0 6px 18px var(--shadow); display: flex; align-items: center; gap: 10px; padding: 0 8px 0 6px; position: relative; overflow: hidden; }
+.mini .cover { width: 40px; height: 40px; border-radius: 50%; flex: none; animation: spin 18s linear infinite; }
+.mini .b { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini .b span { color: var(--text-secondary); font-size: 11px; }
+.mini .pp { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--text); display: grid; place-items: center; }
+.mini .pp svg { width: 12px; height: 12px; fill: currentColor; stroke: none; }
+.mini .prog { position: absolute; left: 0; bottom: 0; height: 2px; width: 38%; background: var(--primary); }
+.tabbar { flex: none; height: 62px; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--border); background: var(--surface); padding-bottom: 10px; }
+.tabbar button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 10px; color: var(--text-secondary); }
+.tabbar button.on { color: var(--primary); font-weight: 600; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* 歌单详情 */
+.dhead { position: relative; margin: 0 -16px; padding: 4px 16px 16px; overflow: hidden; }
+.dhead .bg { position: absolute; inset: -30px; filter: blur(36px); opacity: .45; }
+.dhead > *:not(.bg) { position: relative; }
+.dhead .top { display: flex; gap: 12px; }
+.dhead .cover { width: 116px; height: 116px; border-radius: var(--radius-lg); box-shadow: 0 10px 24px var(--shadow); flex: none; }
+.dhead h2 { margin: 2px 0 6px; font-size: 18px; }
+.dhead .by { font-size: 12px; color: var(--text-secondary); display: flex; gap: 6px; align-items: center; }
+.ops { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+.ops button { height: 34px; border-radius: 17px; background: color-mix(in srgb, var(--surface) 80%, transparent); display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 12px; }
+.ops svg { width: 16px; height: 16px; }
+.playall { display: flex; align-items: center; gap: 8px; height: 46px; font-weight: 600; font-size: 15px; }
+.playall .pa { width: 26px; height: 26px; border-radius: 50%; background: var(--primary); color: var(--on-primary); display: grid; place-items: center; }
+.playall .pa svg { width: 12px; height: 12px; fill: currentColor; stroke: none; }
+.playall small { color: var(--text-secondary); font-weight: 400; font-size: 12px; }
+.playall .r { margin-left: auto; color: var(--text-secondary); }
+.fetch { color: var(--primary); font-size: 11px; }
+
+/* 播放页 */
+.np { flex: 1; position: relative; display: flex; flex-direction: column; color: var(--text); overflow: hidden; }
+.np .bg { position: absolute; inset: -60px; filter: blur(50px) saturate(1.3); opacity: .7; }
+.np .veil { position: absolute; inset: 0; background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 30%, transparent), color-mix(in srgb, var(--surface) 70%, transparent)); }
+.np > *:not(.bg):not(.veil) { position: relative; }
+.np-top { display: flex; align-items: center; height: 46px; padding: 0 8px; }
+.np-top .ttl { flex: 1; text-align: center; }
+.np-top .ttl b { display: block; font-size: 15px; }
+.np-top .ttl span { font-size: 11px; color: var(--text-secondary); }
+.dots { display: flex; gap: 5px; justify-content: center; margin: 2px 0 0; }
+.dots i { width: 5px; height: 5px; border-radius: 3px; background: var(--text-disabled); }
+.dots i.on { width: 14px; background: var(--text); }
+.disc-area { flex: 1; display: grid; place-items: center; position: relative; }
+.disc { width: 236px; height: 236px; border-radius: 50%; position: relative;
+  background: repeating-radial-gradient(circle, #141414 0 2px, #1d1d1d 2px 3px), #151515;
+  box-shadow: 0 0 0 8px rgba(255,255,255,.1), 0 20px 40px rgba(0,0,0,.35); animation: spin 24s linear infinite; }
+.disc .cover { position: absolute; inset: 19%; border-radius: 50%; }
+.arm { position: absolute; top: 4px; left: 54%; width: 70px; height: 105px; transform-origin: 12px 12px; transform: rotate(-6deg); filter: drop-shadow(0 3px 4px rgba(0,0,0,.25)); }
+.np-acts { display: flex; justify-content: space-around; padding: 0 26px; color: var(--text-secondary); }
+.np-prog { display: flex; align-items: center; gap: 8px; padding: 12px 22px 4px; font-size: 10px; color: var(--text-secondary); }
+.np-prog .tr { flex: 1; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--text) 18%, transparent); position: relative; }
+.np-prog .tr i { position: absolute; inset: 0 62% 0 0; background: var(--text); border-radius: 2px; }
+.np-prog .tr i::after { content: ""; position: absolute; right: -5px; top: -4px; width: 11px; height: 11px; border-radius: 50%; background: var(--text); }
+.np-ctl { display: flex; align-items: center; justify-content: space-between; padding: 8px 26px 26px; }
+.np-ctl .pp { width: 58px; height: 58px; border-radius: 50%; background: var(--primary); color: var(--on-primary); display: grid; place-items: center; box-shadow: 0 8px 20px color-mix(in srgb, var(--primary) 40%, transparent); }
+.np-ctl .pp svg { width: 22px; height: 22px; fill: currentColor; stroke: none; }
+.np-ctl svg { width: 24px; height: 24px; }
+.lyr { flex: 1; overflow: hidden; padding: 30px 26px 0; mask-image: linear-gradient(transparent, #000 14%, #000 80%, transparent); }
+.lyr p { margin: 0 0 18px; font-size: 16px; color: var(--text-secondary); }
+.lyr p small { display: block; font-size: 12px; opacity: .8; }
+.lyr p.on { color: var(--text); font-size: 19px; font-weight: 700; }
+.lyr p.on span { background: linear-gradient(90deg, var(--primary) 55%, var(--text) 55%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+/* 卡片 */
+.card { background: var(--surface); border-radius: var(--radius-lg); padding: 12px; box-shadow: 0 1px 0 var(--border); margin-bottom: 10px; }
+.card .h { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.card .h small { color: var(--text-secondary); font-weight: 400; font-size: 11px; }
+.pi { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: #fff; font-size: 11px; font-weight: 700; flex: none; }
+.pi.lg { width: 42px; height: 42px; border-radius: 11px; font-size: 16px; }
+.toggle { width: 36px; height: 21px; border-radius: 11px; background: var(--border); position: relative; flex: none; }
+.toggle::after { content: ""; position: absolute; left: 2px; top: 2px; width: 17px; height: 17px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+.toggle.on { background: var(--primary); }
+.toggle.on::after { left: 17px; }
+.btn { white-space: nowrap; flex: none; height: 32px; border-radius: 16px; padding: 0 14px; border: 1px solid var(--border); background: var(--surface); font-size: 13px; display: inline-flex; align-items: center; gap: 4px; justify-content: center; }
+.btn.primary { background: var(--primary); color: var(--on-primary); border-color: transparent; font-weight: 600; }
+.btn svg { width: 15px; height: 15px; }
+.skel { height: 12px; border-radius: 6px; background: var(--surface-variant); margin: 10px 0; }
+.bar { height: 4px; border-radius: 2px; background: var(--surface-variant); margin-top: 8px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--primary); }
+.dev { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
+.dev .ic { width: 40px; height: 40px; border-radius: 12px; background: var(--primary-soft); color: var(--primary); display: grid; place-items: center; flex: none; }
+.dev .ic.ls { background: var(--surface-variant); color: var(--text-secondary); }
+.dev .b { flex: 1; min-width: 0; }
+.dev .t { font-weight: 600; }
+.dev .s { font-size: 11px; color: var(--text-secondary); }
+.radar { height: 120px; display: grid; place-items: center; position: relative; margin: 4px 0 10px; }
+.radar i { position: absolute; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent); }
+.radar .me { width: 54px; height: 54px; border-radius: 50%; background: var(--primary); color: var(--on-primary); display: grid; place-items: center; position: relative; box-shadow: 0 0 0 8px var(--primary-soft); }
+
+.mock-note { position: fixed; right: 12px; top: 10px; z-index: 80; display: flex; gap: 6px; align-items: center; background: #111; color: #fff; padding: 4px 6px 4px 10px; border-radius: 16px; font-size: 12px; box-shadow: 0 6px 18px rgba(0,0,0,.25); }
+.mock-note a { color: #7ee8e2; text-decoration: none; }
+.mock-note button { color: #fff; background: rgba(255,255,255,.14); border-radius: 12px; padding: 2px 8px; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-lib" viewBox="0 0 24 24"><path d="M4 4v16M9 4v16M14 4l6 16"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7-4.4-9.2-9A5 5 0 0 1 12 6a5 5 0 0 1 9.2 5C19 15.6 12 20 12 20z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></symbol>
+    <symbol id="i-dev" viewBox="0 0 24 24"><rect x="3" y="4" width="13" height="10" rx="1.5"/><path d="M7 18h5"/><rect x="17" y="8" width="5" height="12" rx="1.2"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol>
+    <symbol id="i-skin" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-1.3-1.1-1.5-1.1-2.6 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5C21 6.4 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/></symbol>
+    <symbol id="i-set" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chev-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M19 5 9 12l10 7zM5 5v14"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="m5 5 10 7-10 7zM19 5v14"/></symbol>
+    <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></symbol>
+    <symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></symbol>
+    <symbol id="i-vol" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
+    <symbol id="i-queue" viewBox="0 0 24 24"><path d="M3 6h13M3 12h13M3 18h9M17 15v6l4-3z"/></symbol>
+    <symbol id="i-lrc" viewBox="0 0 24 24"><path d="M4 6h16M4 11h10M4 16h13"/><path d="M19 13v6"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="i-sync" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-gh" viewBox="0 0 24 24"><path d="M9 19c-4 1.5-4-2-6-2.5M15 21v-3.5a3 3 0 0 0-.9-2.4c3-.3 6.1-1.4 6.1-6.6a5 5 0 0 0-1.4-3.6 4.7 4.7 0 0 0-.1-3.6s-1.1-.3-3.7 1.4a12.6 12.6 0 0 0-6.6 0C5.8 1 4.7 1.3 4.7 1.3a4.7 4.7 0 0 0-.1 3.6A5 5 0 0 0 3.2 8.5c0 5.2 3.1 6.3 6.1 6.6a3 3 0 0 0-.9 2.4V21"/></symbol>
+    <symbol id="i-pause-s" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
+    <symbol id="i-retry" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3M21 14v7h-4M14 18v3"/></symbol>
+    <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 15V3m0 0L7.5 7.5M12 3l4.5 4.5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
+  </defs>
+</svg>
+<div class="mock-note">界面稿 · 手机端 <a href="desktop.html">← 看桌面端</a><button id="theme-t">切换深色</button></div>
+<main class="board" id="board"></main>
+
+<script>
+const ic = (id, extra = '') => `<svg class="i" ${extra}><use href="#i-${id}"/></svg>`;
+const status = `<div class="status"><span>9:41</span><span class="island"></span><span>5G ▮▮▮</span></div>`;
+const mini = `<div class="mini"><div class="cover c1"></div><div class="b">玻璃海 <span>- 林间信号</span></div><button class="pp">${ic('pause')}</button><button class="icon-btn">${ic('queue')}</button><i class="prog"></i></div>`;
+const tabbar = on => `<nav class="tabbar">${[['home', '首页'], ['search', '搜索'], ['lib', '我的'], ['set', '设置']].map(([i, n]) => `<button class="${on === i ? 'on' : ''}">${ic(i)}${n}</button>`).join('')}</nav>`;
+const row = (no, t, s, c, extra = '', cls = '') => `<div class="row ${cls}">${no !== null ? `<span class="no">${no}</span>` : ''}${c ? `<div class="cover ${c}"></div>` : ''}<div class="b"><div class="t">${t}</div><div class="s">${s}</div></div>${extra || `<span class="more">${ic('more')}</span>`}</div>`;
+const arm = `<svg class="arm" viewBox="0 0 80 120"><path d="M14 14 L34 78 Q37 88 48 92" fill="none" stroke="var(--text-disabled)" stroke-width="5" stroke-linecap="round"/><rect x="42" y="86" width="26" height="16" rx="4" transform="rotate(24 55 94)" fill="var(--surface)" stroke="var(--text-secondary)" stroke-width="2"/><circle cx="14" cy="14" r="13" fill="var(--surface)" stroke="var(--border)" stroke-width="2"/><circle cx="14" cy="14" r="5" fill="var(--text-secondary)"/></svg>`;
+
+const SHOTS = [
+  ['首页', '迷你播放条固定在标签栏上方，左右滑动切歌', `${status}<div class="scroll">
+    <div class="appbar"><h1>下午好</h1><span class="sp"></span><span class="icon-btn">${ic('dev')}</span></div>
+    <div class="searchbox">${ic('search')}搜索曲库和插件音源</div>
+    <div class="quick"><div class="qk"><div class="cover c2"></div>通勤路上</div><div class="qk"><div class="cover c3"></div>深夜写代码</div><div class="qk"><div class="cover c7"></div>喜欢的歌</div><div class="qk"><div class="cover c6"></div>最近添加</div></div>
+    <div class="sec">最近播放<small>全部 ›</small></div>
+    <div class="hs">${[['北纬三十度', '林间信号', 'c1'], ['Low Orbit', 'Mira Vale', 'c3'], ['站台以北', '回声工厂', 'c2']].map(([t, s, c]) => `<div class="cd"><div class="cover ${c}"></div><div class="t">${t}</div><div class="s">${s}</div></div>`).join('')}</div>
+    <div class="sec">来自插件 <span class="tag" style="margin-left:6px">Radio Browser</span><small>更多 ›</small></div>
+    <div class="hs">${[['Lo-fi Study', '电台', 'c7'], ['City Pop 24/7', '电台', 'c2'], ['Jazz Lounge', '电台', 'c5']].map(([t, s, c]) => `<div class="cd"><div class="cover ${c}"></div><div class="t">${t}</div><div class="s">${s}</div></div>`).join('')}</div>
+  </div>${mini}${tabbar('home')}`],
+
+  ['我的（曲库）', '歌单、下载、设备、插件都从这里进入', `${status}<div class="scroll">
+    <div class="appbar"><h1>我的</h1><span class="sp"></span><span class="icon-btn">${ic('skin')}</span></div>
+    <div class="mine-card"><div class="av c6"></div><div style="flex:1"><b>Tu 的 Pixel 9</b><div style="font-size:11px;color:var(--text-secondary)">2,846 首 · 已与 MacBook Air 同步</div></div><span class="tag">已配对 1 台</span></div>
+    <div class="grid4"><button><span class="ic">${ic('lib')}</span>本地音乐</button><button><span class="ic">${ic('down')}</span>下载</button><button><span class="ic">${ic('dev')}</span>设备互传</button><button><span class="ic">${ic('plug')}</span>插件</button></div>
+    <div class="tabs"><span class="on">我的歌单</span><span>喜欢的歌</span><span>最近</span></div>
+    ${row(null, '喜欢的歌', '186 首', 'c7', '', '')}
+    ${row(null, '通勤路上', `11 首 · ${ic('sync', 'style="width:11px;height:11px"')} 已同步`, 'c2')}
+    ${row(null, '深夜写代码', `42 首 · ${ic('sync', 'style="width:11px;height:11px"')} 已同步`, 'c3')}
+    ${row(null, '周末的海', '26 首', 'c6')}
+    ${row(null, '雨天合集', '19 首', 'c8')}
+  </div>${mini}${tabbar('lib')}`],
+
+  ['歌单详情', '头部模糊封面背景，“不在本机”的歌可以一键从对方获取', `${status}<div class="scroll">
+    <div class="dhead"><div class="bg c2"></div>
+      <div class="appbar" style="height:38px"><span class="icon-btn" style="margin-left:-8px">${ic('left')}</span><b>歌单</b><span class="sp"></span><span class="icon-btn">${ic('search')}</span></div>
+      <div class="top"><div class="cover c2"></div><div><h2>通勤路上</h2><div class="by"><span class="cover c6" style="width:18px;height:18px;border-radius:50%"></span>我</div><div style="font-size:11px;color:var(--text-secondary);margin-top:8px">在路上听的歌，手机和电脑上都能改。</div><span class="tag" style="margin-top:8px">${ic('sync', 'style="width:11px;height:11px;margin-right:2px"')}已与 MacBook Air 同步</span></div></div>
+      <div class="ops"><button>${ic('down')}下载</button><button>${ic('send')}发送</button><button>${ic('more')}更多</button></div></div>
+    <div class="playall"><span class="pa">${ic('play')}</span>播放全部 <small>11</small><span class="r">${ic('lib')}</span></div>
+    ${row(1, '玻璃海', '<span class="tag gray">FLAC</span>林间信号 · 北纬三十度', null, '', 'cur')}
+    ${row(2, 'Paper Satellites', 'Mira Vale · Low Orbit', null)}
+    ${row(3, '慢车', '回声工厂 · 站台以北', null)}
+    ${row(4, 'Harbor Lights', '<span class="tag gray">不在本机</span><span class="fetch">从 MacBook Air 获取</span>', null, '', 'miss')}
+    ${row(5, 'Static Bloom', 'The Quiet Engines', null)}
+  </div>${mini}`],
+
+  ['播放页 · 唱片', '左右滑动切到歌词，下拉收起', `${status}<div class="np"><div class="bg c1"></div><div class="veil"></div>
+    <div class="np-top"><span class="icon-btn">${ic('chev-down')}</span><div class="ttl"><b>玻璃海</b><span>林间信号 ›</span></div><span class="icon-btn">${ic('send')}</span></div>
+    <div class="dots"><i class="on"></i><i></i></div>
+    <div class="disc-area">${arm}<div class="disc"><div class="cover c1"></div></div></div>
+    <div class="np-acts"><span>${ic('heart', 'style="color:var(--danger);fill:currentColor"')}</span><span>${ic('down')}</span><span>${ic('lrc')}</span><span>${ic('more')}</span></div>
+    <div class="np-prog"><span>01:24</span><div class="tr"><i></i></div><span>03:46</span></div>
+    <div class="np-ctl"><span>${ic('shuffle')}</span><span>${ic('prev')}</span><button class="pp">${ic('pause')}</button><span>${ic('next')}</span><span>${ic('queue')}</span></div>
+  </div>`],
+
+  ['播放页 · 歌词', '当前行渐变高亮，点某一行跳到那里', `${status}<div class="np"><div class="bg c1"></div><div class="veil"></div>
+    <div class="np-top"><span class="icon-btn">${ic('chev-down')}</span><div class="ttl"><b>玻璃海</b><span>林间信号 ›</span></div><span class="icon-btn">${ic('more')}</span></div>
+    <div class="dots"><i></i><i class="on"></i></div>
+    <div class="lyr">
+      <p>我把名字写在退潮以后<small>I wrote my name after the tide went out</small></p>
+      <p>风把它带去更远的地方<small>And the wind carried it further away</small></p>
+      <p class="on"><span>你说灯塔不会等待谁</span><small>You said the lighthouse waits for no one</small></p>
+      <p>可它每晚都亮着<small>Yet it shines every night</small></p>
+      <p>像是替我们记住了什么<small>As if remembering something for us</small></p>
+      <p>北纬三十度的风<small>The wind at thirty degrees north</small></p>
+    </div>
+    <div class="np-prog"><span>01:24</span><div class="tr"><i></i></div><span>03:46</span></div>
+    <div class="np-ctl"><span>${ic('shuffle')}</span><span>${ic('prev')}</span><button class="pp">${ic('pause')}</button><span>${ic('next')}</span><span>${ic('queue')}</span></div>
+  </div>`],
+
+  ['搜索结果', '本地和每个插件分组显示，单个插件出错不影响其他', `${status}<div class="scroll">
+    <div class="searchbox" style="margin-top:6px">${ic('search')}<b>海</b><span style="margin-left:auto">取消</span></div>
+    <div class="tabs" style="margin-top:0"><span class="on">单曲</span><span>专辑</span><span>艺人</span><span>歌单</span></div>
+    <div class="card"><div class="h">${ic('lib', 'style="width:16px"')}本地曲库 <small>3 首</small></div>
+      ${row(null, '玻璃海', '林间信号 · 北纬三十度', 'c1', '', 'cur')}${row(null, '雾里的灯塔', '苏晚 · 潮汐笔记', 'c8')}</div>
+    <div class="card"><div class="h"><span class="pi c3">R</span>Radio Browser <small>在线</small><span style="margin-left:auto;font-size:11px;color:var(--text-secondary)">全部 ›</span></div>
+      ${row(null, 'Ocean Waves FM', '电台 · 直播', 'c8', `<span class="more">${ic('down')}</span>`)}</div>
+    <div class="card"><div class="h"><span class="pi c6">D</span>示例音源 <small>搜索中…</small></div><div class="skel"></div><div class="skel" style="width:70%"></div></div>
+    <div class="card"><div class="h"><span class="pi c4">B</span>Bandcamp（社区）<span class="tag err">超时</span><button class="btn" style="margin-left:auto;height:26px;font-size:12px">重试</button></div></div>
+  </div>${mini}${tabbar('search')}`],
+
+  ['插件', '粘贴 GitHub 仓库安装，权限一目了然', `${status}<div class="scroll">
+    <div class="appbar"><span class="icon-btn" style="margin-left:-8px">${ic('left')}</span><h1 style="font-size:18px">插件</h1><span class="sp"></span><span class="icon-btn">${ic('folder')}</span></div>
+    <div class="searchbox" style="background:var(--surface);box-shadow:0 0 0 1px var(--border)">${ic('gh')}<span>作者/仓库 或 链接</span><button class="btn primary" style="margin-left:auto;height:26px;font-size:12px;margin-right:-6px">安装</button></div>
+    <div class="tabs" style="margin-top:0"><span class="on">已安装 5</span><span>发现</span><span>更新 1</span></div>
+    ${[['R', 'c3', 'Radio Browser 音源', ['音源', '下载'], true, ''], ['L', 'c8', 'LRC 歌词搜索', ['歌词'], true, '<span class="tag warn">需确认权限</span>'], ['V', 'c5', '黑胶夜色', ['皮肤'], true, ''], ['B', 'c4', 'Bandcamp（社区）', ['音源'], false, '<span class="tag err">已自动停用</span>']].map(([l, c, n, k, on, x]) =>
+      `<div class="card" style="display:flex;gap:10px;align-items:center"><span class="pi lg ${c}">${l}</span><div style="flex:1;min-width:0"><div style="font-weight:600">${n}</div><div style="display:flex;gap:4px;margin-top:4px;flex-wrap:wrap">${k.map(t => `<span class="tag">${t}</span>`).join('')}${x}</div></div><span class="toggle ${on ? 'on' : ''}"></span></div>`).join('')}
+  </div>${mini}`],
+
+  ['设备互传', '同一 Wi-Fi 自动发现，兼容 LocalSend', `${status}<div class="scroll">
+    <div class="appbar"><span class="icon-btn" style="margin-left:-8px">${ic('left')}</span><h1 style="font-size:18px">设备互传</h1><span class="sp"></span><span class="icon-btn">${ic('qr')}</span></div>
+    <div class="radar"><i style="width:110px;height:110px"></i><i style="width:170px;height:170px;opacity:.6"></i><i style="width:230px;height:230px;opacity:.3"></i><div class="me">${ic('dev')}</div></div>
+    <div class="card" style="border:1px solid var(--primary)"><div class="h">${ic('down', 'style="width:16px;color:var(--primary)"')}MacBook Air 想发送 9 首</div><div style="font-size:11px;color:var(--text-secondary);margin:4px 0 10px">302 MB · 北纬三十度 · 接收后自动入库</div><div style="display:flex;gap:8px"><button class="btn" style="flex:1">拒绝</button><button class="btn primary" style="flex:1">接收</button></div></div>
+    <div class="card" style="padding:4px 12px">
+      <div class="dev"><span class="ic">${ic('dev')}</span><div class="b"><div class="t">Tu 的 MacBook Air</div><div class="s">OmniMusic · 已配对 · 刚刚同步</div></div><span class="icon-btn">${ic('send')}</span></div>
+      <div class="dev"><span class="ic ls">${ic('dev')}</span><div class="b"><div class="t">Windows 台式机</div><div class="s">LocalSend · 只能传文件</div></div><span class="icon-btn">${ic('send')}</span></div></div>
+    <div class="card"><div class="h" style="font-size:12px">正在接收 · 4/9 首</div><div class="bar"><i style="width:46%"></i></div></div>
+  </div>${mini}`],
+];
+
+document.getElementById('board').innerHTML = SHOTS.map(([t, d, html]) => `<section class="shot"><h4>${t}<small>${d}</small></h4><div class="phone">${html}</div></section>`).join('');
+document.getElementById('theme-t').onclick = e => {
+  const dark = document.body.dataset.skin === 'dark';
+  if (dark) delete document.body.dataset.skin; else document.body.dataset.skin = 'dark';
+  e.target.textContent = dark ? '切换深色' : '切换浅色';
+};
+</script>
+</body>
+</html>

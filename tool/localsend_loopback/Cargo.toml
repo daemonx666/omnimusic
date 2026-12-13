@@ -1,0 +1,16 @@
+[package]
+name = "omnimusic-localsend-loopback"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+localsend = { path = "../../../music-player-refs/localsend/packages/core", features = ["http"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+tokio-util = "0.7"
+bytes = "1"
+
+[[bin]]
+name = "omni-official-receiver"
+path = "src/server.rs"

@@ -1,0 +1,227 @@
+package io.github.daemonx666.omnimusic
+
+import android.app.*
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.StatFs
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import com.ryanheise.audioservice.AudioServiceActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+
+// The Flutter engine can outlive an Activity, including across rotation.
+private object PlatformState {
+    var multicast: WifiManager.MulticastLock? = null
+    var treeResult: MethodChannel.Result? = null
+    var treeReadOnly = false
+    val exportLock = Any()
+}
+
+class MainActivity : AudioServiceActivity() {
+    companion object { private const val PICK_DOWNLOAD_TREE = 27186 }
+
+    override fun configureFlutterEngine(engine: FlutterEngine) {
+        super.configureFlutterEngine(engine)
+        MethodChannel(engine.dartExecutor.binaryMessenger, "omni/platform").setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "sdk" -> result.success(Build.VERSION.SDK_INT)
+                    "space" -> result.success(StatFs(call.arguments as String).availableBytes)
+                    "multicast" -> {
+                        synchronized(PlatformState) {
+                            if (call.arguments == true) {
+                                if (PlatformState.multicast?.isHeld != true) {
+                                    val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                                    PlatformState.multicast = wifi.createMulticastLock("omnimusic").apply {
+                                        setReferenceCounted(false)
+                                        acquire()
+                                    }
+                                }
+                            } else {
+                                if (PlatformState.multicast?.isHeld == true) PlatformState.multicast?.release()
+                                PlatformState.multicast = null
+                            }
+                        }
+                        result.success(null)
+                    }
+                    "pickMusicTree", "pickDownloadTree" -> {
+                        if (PlatformState.treeResult != null) {
+                            result.error("busy", "Directory selection already in progress", null)
+                        } else {
+                            val readOnly = call.method == "pickMusicTree"
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    (if (readOnly) 0 else Intent.FLAG_GRANT_WRITE_URI_PERMISSION) or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                            )
+                            PlatformState.treeReadOnly = readOnly
+                            PlatformState.treeResult = result
+                            try { startActivityForResult(intent, PICK_DOWNLOAD_TREE) }
+                            catch (e: Exception) { PlatformState.treeResult = null; throw e }
+                        }
+                    }
+                    "forgetMusicTree" -> {
+                        val tree = Uri.parse(call.arguments as? String ?: throw IllegalArgumentException("Missing music directory"))
+                        if (!DocumentsContract.isTreeUri(tree)) throw IllegalArgumentException("Invalid music directory")
+                        val hasRead = contentResolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission }
+                        if (hasRead) contentResolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        result.success(null)
+                    }
+                    "scanMusicTree" -> {
+                        val tree = call.arguments as? String ?: throw IllegalArgumentException("Missing music directory")
+                        val app = applicationContext
+                        Thread {
+                            try {
+                                val scan = MusicTree.scan(app, tree)
+                                runOnUiThread { result.success(scan) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("music_tree", e.message ?: "Unable to scan music directory", null) }
+                            }
+                        }.start()
+                    }
+                    "exportDownload" -> {
+                        val args = call.arguments as? Map<*, *> ?: throw IllegalArgumentException("Invalid export arguments")
+                        val tree = args["tree"] as? String ?: throw IllegalArgumentException("Missing destination")
+                        val path = args["path"] as? String ?: throw IllegalArgumentException("Missing source")
+                        val name = args["name"] as? String ?: throw IllegalArgumentException("Missing name")
+                        val mime = args["mime"] as? String ?: throw IllegalArgumentException("Missing MIME type")
+                        val app = applicationContext
+                        Thread {
+                            try {
+                                val saved = synchronized(PlatformState.exportLock) { exportFile(app, tree, path, name, mime) }
+                                runOnUiThread { result.success(saved.toString()) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("export", e.message ?: "Export failed", null) }
+                            }
+                        }.start()
+                    }
+                    "background" -> {
+                        val intent = Intent(this, TransferService::class.java)
+                        if (call.arguments == false) stopService(intent)
+                        else if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent)
+                        else startService(intent)
+                        result.success(null)
+                    }
+                    "mediaRevision" -> {
+                        val app = applicationContext
+                        Thread {
+                            val revision = if (Build.VERSION.SDK_INT >= 30) runCatching {
+                                MediaStore.getExternalVolumeNames(app).sorted().joinToString("|") { volume ->
+                                    "$volume:${MediaStore.getVersion(app, volume)}:${MediaStore.getGeneration(app, volume)}"
+                                }.takeIf { it.isNotBlank() }
+                            }.getOrNull() else null
+                            runOnUiThread { result.success(revision) }
+                        }.start()
+                    }
+                    "media" -> Thread {
+                        try {
+                            val paths = mutableListOf<String>()
+                            val audio = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                            val cursor = contentResolver.query(audio, arrayOf(MediaStore.Audio.Media.DATA),
+                                MediaStore.Audio.Media.IS_MUSIC + " != 0", null, null)
+                                ?: error("MediaStore unavailable")
+                            cursor.use { while (it.moveToNext()) it.getString(0)?.let(paths::add) }
+                            runOnUiThread { result.success(paths) }
+                        } catch (e: Exception) { runOnUiThread { result.error("media", e.message, null) } }
+                    }.start()
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) { result.error("platform", e.message, null) }
+        }
+    }
+
+    @Deprecated("Activity result is delivered by the Flutter activity")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_DOWNLOAD_TREE) return
+        val callback = PlatformState.treeResult ?: return
+        val readOnly = PlatformState.treeReadOnly
+        PlatformState.treeResult = null
+        if (resultCode != RESULT_OK) { callback.success(null); return }
+        try {
+            val uri = data?.data ?: throw IllegalArgumentException("Missing directory")
+            val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            val required = Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (readOnly) 0 else Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            if (!DocumentsContract.isTreeUri(uri) || (flags and required) != required) {
+                throw SecurityException(if (readOnly) "Directory requires read access" else "Directory requires read and write access")
+            }
+            contentResolver.takePersistableUriPermission(uri, required)
+            callback.success(uri.toString())
+        } catch (e: Exception) { callback.error("directory", e.message ?: "Unable to save directory access", null) }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            PlatformState.treeResult?.error("cancelled", "Directory selection cancelled", null)
+            PlatformState.treeResult = null
+        }
+        super.onDestroy()
+    }
+}
+
+private fun exportFile(context: Context, treeValue: String, sourcePath: String, requestedName: String, mime: String): Uri {
+    val tree = Uri.parse(treeValue)
+    require(tree.scheme == "content" && DocumentsContract.isTreeUri(tree)) { "Invalid directory" }
+    require(context.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission && it.isWritePermission }) {
+        "Directory access expired; select it again"
+    }
+    require(requestedName.isNotBlank() && requestedName != "." && requestedName != ".." &&
+        requestedName.length <= 255 && requestedName.none { it == '/' || it == '\\' || it.code < 32 }) { "Invalid name" }
+    require(mime.matches(Regex("^[A-Za-z0-9!#$&^_.+*-]+/[A-Za-z0-9!#$&^_.+*-]+$"))) { "Invalid MIME type" }
+    val source = File(sourcePath).canonicalFile
+    val roots = mutableListOf(File(context.applicationInfo.dataDir).canonicalFile)
+    context.getExternalFilesDirs(null).filterNotNull().forEach { roots.add(it.canonicalFile) }
+    context.externalCacheDirs.filterNotNull().forEach { roots.add(it.canonicalFile) }
+    require(source.isFile && roots.any { source.path.startsWith(it.path + File.separator) }) { "Source must be an app-private file" }
+
+    val resolver = context.contentResolver
+    val rootId = DocumentsContract.getTreeDocumentId(tree)
+    val parent = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+    val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
+    val ids = mutableSetOf<String>()
+    val names = mutableSetOf<String>()
+    val projection = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+    val cursor = resolver.query(children, projection, null, null, null) ?: error("Unable to list destination")
+    cursor.use {
+        while (it.moveToNext()) {
+            it.getString(0)?.let(ids::add)
+            it.getString(1)?.lowercase(java.util.Locale.ROOT)?.let(names::add)
+        }
+    }
+    val dot = requestedName.lastIndexOf('.')
+    val stem = if (dot > 0) requestedName.substring(0, dot) else requestedName
+    val extension = if (dot > 0) requestedName.substring(dot) else ""
+    var chosen: String? = null
+    for (n in 0 until 10000) {
+        val candidate = if (n == 0) requestedName else "$stem ($n)$extension"
+        if (candidate.lowercase(java.util.Locale.ROOT) !in names) { chosen = candidate; break }
+    }
+    val name = chosen ?: error("Too many files with this name")
+    val document = DocumentsContract.createDocument(resolver, parent, mime, name) ?: error("Unable to create destination")
+    if (DocumentsContract.getDocumentId(document) in ids) throw SecurityException("Provider returned an existing file")
+    // A failed copy leaves this newly created document in place; existing files are never removed.
+    resolver.openOutputStream(document, "w")?.use { out -> source.inputStream().use { it.copyTo(out) }; out.flush() }
+        ?: error("Unable to write destination")
+    return document
+}
+
+class TransferService : Service() {
+    override fun onBind(intent: Intent?) = null
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val id = "omni.transfers"
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(id, "Downloads", NotificationManager.IMPORTANCE_LOW))
+            Notification.Builder(this, id)
+        } else Notification.Builder(this)
+        startForeground(42, builder.setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("OmniMusic").setOngoing(true).setProgress(0,0,true).build())
+        return START_NOT_STICKY
+    }
+    override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
+}

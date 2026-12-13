@@ -1,0 +1,7 @@
+build,run,duration_s,process_cpu_s,cpu_ratio,presented_frames,fps,median_interval_ms,p95_interval_ms,max_interval_ms,initial_queue_index,final_queue_index
+original,1,12.23,9.02,0.7375,310,25.35,36.5,60.7,97,2,2
+original,2,12.2,10.13,0.8303,308,25.25,35.9,65,124.5,2,0
+original,3,12.06,9.96,0.8259,360,29.85,32.5,42.3,92.4,0,0
+upgraded,1,13.27,1.91,0.1439,264,19.89,49.9,65.3,114.2,2,2
+upgraded,2,13.4,1.89,0.141,302,22.54,47.3,56.2,78.7,2,0
+upgraded,3,13.3,1.66,0.1248,300,22.56,48.4,55.9,188.2,0,0

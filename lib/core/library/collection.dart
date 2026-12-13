@@ -1,0 +1,299 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
+
+import '../db/store.dart';
+import '../sync/journal.dart';
+import 'aggregate.dart';
+import 'health.dart';
+import 'scanner.dart';
+
+class SmartRule {
+  final String name, artist;
+  final bool liked;
+  final int days, minPlays;
+  const SmartRule({
+    required this.name,
+    this.artist = '',
+    this.liked = false,
+    this.days = 0,
+    this.minPlays = 0,
+  });
+  factory SmartRule.parse(Json row) => SmartRule(
+    name: row['name'],
+    artist: row['artist'] ?? '',
+    liked: row['liked'] == true,
+    days: row['days'] ?? 0,
+    minPlays: row['minPlays'] ?? 0,
+  );
+  Json get data => {
+    'name': name,
+    'artist': artist,
+    'liked': liked,
+    'days': days,
+    'minPlays': minPlays,
+  };
+  List<Song> select(
+    Iterable<Song> songs,
+    Set<String> likes,
+    Map<String, int> plays, {
+    int? today,
+  }) {
+    final earliest = (today ?? now()) - days * Duration.millisecondsPerDay;
+    final match = normalize(artist);
+    final chosen = songs
+        .where(
+          (s) =>
+              (!liked || likes.contains(s.key)) &&
+              (match.isEmpty || normalize(s.artist).contains(match)) &&
+              (days == 0 || s.added >= earliest) &&
+              (plays[s.key] ?? 0) >= minPlays,
+        )
+        .toList();
+    if (minPlays > 0) {
+      chosen.sort((a, b) => (plays[b.key] ?? 0).compareTo(plays[a.key] ?? 0));
+    }
+    return chosen;
+  }
+}
+
+enum Reason { liked, artist, familiar, discovery, shuffle }
+
+typedef Pick = ({Song song, Reason reason});
+String _artistKey(Song s) => s.artist.isEmpty ? s.key : normalize(s.artist);
+
+List<Pick> recommend(
+  List<Song> local,
+  Set<String> likes,
+  Map<String, int> plays, {
+  required bool personalize,
+  required int seed,
+  Set<String> fewer = const {},
+  Set<String> avoid = const {},
+  int count = 24,
+}) {
+  if (local.isEmpty || count < 1) return [];
+  final random = Random(seed);
+  final affinity = <String, int>{};
+  if (personalize) {
+    for (final s in local) {
+      final weight =
+          (likes.contains(s.key) ? 3 : 0) + min<int>(3, plays[s.key] ?? 0);
+      if (weight > 0 && s.artist.isNotEmpty) {
+        affinity.update(
+          _artistKey(s),
+          (v) => min(8, v + weight),
+          ifAbsent: () => weight,
+        );
+      }
+    }
+  }
+  final weighted = <({double score, Pick pick})>[];
+  for (final s in local) {
+    var score = random.nextDouble() * 10;
+    var reason = Reason.shuffle;
+    if (personalize) {
+      final favor = affinity[_artistKey(s)] ?? 0;
+      if (likes.contains(s.key)) {
+        score += 4;
+        reason = Reason.liked;
+      } else if (favor > 0) {
+        score += min(5, favor);
+        reason = Reason.artist;
+      } else if ((plays[s.key] ?? 0) > 0) {
+        score += 1;
+        reason = Reason.familiar;
+      } else {
+        score += 2;
+        reason = Reason.discovery;
+      }
+      if (fewer.contains(_artistKey(s))) score -= 18;
+    }
+    if (personalize && avoid.contains(s.key)) score -= 30;
+    weighted.add((score: score, pick: (song: s, reason: reason)));
+  }
+  weighted.sort((a, b) => b.score.compareTo(a.score));
+  final selected = <Pick>[], later = <Pick>[];
+  final used = <String, int>{};
+  for (final candidate in weighted) {
+    final item = candidate.pick;
+    final artist = _artistKey(item.song);
+    if ((used[artist] ?? 0) < 2) {
+      used[artist] = (used[artist] ?? 0) + 1;
+      selected.add(item);
+      if (selected.length == count) break;
+    } else {
+      later.add(item);
+    }
+  }
+  selected.addAll(later.take(count - selected.length));
+  return selected;
+}
+
+class CollectionTools {
+  final Journal journal;
+  Store get db => journal.db;
+  CollectionTools(this.journal);
+  final rules = <String, SmartRule>{};
+  final reduced = <String>{};
+  String? lastSnapshot;
+  Future<void> load() async {
+    for (final e in (await db.records('smart')).entries) {
+      rules[e.key] = SmartRule.parse(e.value);
+    }
+    reduced.addAll(
+      List<String>.from((await db.read('app', 'fewer'))['artists'] ?? []),
+    );
+    lastSnapshot = (await db.read('app', 'snapshot'))['id'];
+  }
+
+  Future<void> reduce(Song song) async {
+    reduced.add(_artistKey(song));
+    await db.put('app', 'fewer', {'artists': reduced.toList()});
+  }
+
+  Future<void> clearReduced() async {
+    await db.remove('app', 'fewer');
+    reduced.clear();
+  }
+
+  Future<void> saveRule(String id, SmartRule rule) async {
+    if (rule.name.trim().isEmpty || rule.days < 0 || rule.minPlays < 0) {
+      throw const FormatException('Invalid rule');
+    }
+    await db.put('smart', id, rule.data);
+    rules[id] = rule;
+  }
+
+  Future<void> forgetRule(String id) async {
+    await db.remove('smart', id);
+    rules.remove(id);
+  }
+
+  String _digest(Mix mix) => sha256
+      .convert(utf8.encode(jsonEncode([mix.name, mix.entries])))
+      .toString();
+  Future<String> freeze(String name, List<Song> songs) async {
+    if (name.trim().isEmpty || songs.isEmpty) {
+      throw const FormatException('Empty snapshot');
+    }
+    final id = uid();
+    await db.transaction(() async {
+      await journal.batch([
+        {'type': 'create', 'list': id, 'item': uid(), 'name': name.trim()},
+        for (final song in songs)
+          {'type': 'add', 'list': id, 'item': uid(), 'song': song.publicData},
+      ]);
+      await db.put('app', 'snapshot', {
+        'id': id,
+        'digest': _digest(journal.playlists[id]!),
+      });
+    });
+    lastSnapshot = id;
+    return id;
+  }
+
+  Future<void> undoFreeze() async {
+    final record = await db.read('app', 'snapshot');
+    final mix = journal.playlists[record['id']];
+    if (mix == null || _digest(mix) != record['digest']) {
+      throw StateError('Playlist has changed');
+    }
+    await journal.edit('delete', list: mix.id);
+    await db.remove('app', 'snapshot');
+    lastSnapshot = null;
+  }
+
+  Future<List<({Song song, List<String> paths})>> duplicates(
+    List<Song> local,
+  ) async {
+    final groups = aggregateRecordings(local);
+    final byKey = <String, List<String>>{};
+    for (final row in await db.rows(
+      'SELECT track,path FROM files ORDER BY path',
+    )) {
+      byKey.putIfAbsent(row['track'], () => []).add(row['path']);
+    }
+    final result = <({Song song, List<String> paths})>[];
+    for (final group in groups) {
+      final paths = group.sources
+          .expand((s) => byKey[s.key] ?? <String>[])
+          .toSet()
+          .toList();
+      if (paths.length > 1) result.add((song: group.first, paths: paths));
+    }
+    return result;
+  }
+
+  Future<void> rematch(
+    String list,
+    String item,
+    String expected,
+    Song next, {
+    bool restoring = false,
+  }) async {
+    final mix = journal.playlists[list];
+    if (mix == null || mix.entries[item] != expected) {
+      throw StateError('Playlist has changed');
+    }
+    final key = '$list/$item';
+    if (next.key.startsWith('lan:')) {
+      throw const FormatException('Shared session');
+    }
+    final order = mix.entries.keys.toList();
+    final i = order.indexOf(item);
+    final before = i + 1 < order.length ? order[i + 1] : null;
+    await db.retainSource(next);
+    await db.transaction(() async {
+      final old = await db.read('origins', key);
+      if (restoring) {
+        if (old['original'] != next.key || old['selected'] != expected) {
+          throw StateError('Playlist has changed');
+        }
+        await db.remove('origins', key);
+      } else {
+        await db.put('origins', key, {
+          'original': old['selected'] == expected ? old['original'] : expected,
+          'selected': next.key,
+        });
+      }
+      await journal.edit(
+        'move',
+        list: list,
+        item: item,
+        before: before,
+        song: next,
+      );
+    });
+  }
+
+  Future<String?> original(String list, String item, String current) async {
+    final data = await db.read('origins', '$list/$item');
+    return data['selected'] == current ? data['original'] : null;
+  }
+
+  Future<String> export(Mix mix, Map<String, Song> known) async {
+    final origins = await db.records('origins');
+    final tracks = <Json>[];
+    for (final entry in mix.entries.entries) {
+      final song = known[entry.value];
+      if (song == null) throw StateError('Track unavailable');
+      final history = origins['${mix.id}/${entry.key}'];
+      tracks.add({
+        ...song.publicData,
+        'title': scrub(song.title),
+        'artist': scrub(song.artist),
+        'album': scrub(song.album),
+        if (song.quality != null) 'quality': song.quality,
+        if (history != null && history['selected'] == song.key)
+          'original': publicTrackKey(history['original']),
+      });
+    }
+    return const JsonEncoder.withIndent('  ').convert({
+      'format': 'omnimusic.playlist.v1',
+      'name': scrub(mix.name),
+      'tracks': tracks,
+    });
+  }
+}

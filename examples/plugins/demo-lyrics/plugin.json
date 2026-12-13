@@ -1,0 +1,7 @@
+{
+  "id": "omni.demo.lyrics",
+  "name": "逐字歌词示例 · Timed lyrics",
+  "version": "1.0.0",
+  "main": "index.js",
+  "permissions": {}
+}

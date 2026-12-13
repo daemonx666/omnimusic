@@ -1,0 +1,93 @@
+/* OmniMusic 界面稿共用的设计变量。
+   这些变量就是皮肤插件（skin.json）能覆盖的语义颜色和尺寸，界面里不写死颜色。 */
+
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+
+  /* 语义颜色：默认浅色 */
+  --background: #f7f7f8;
+  --surface: #ffffff;
+  --surface-variant: #f0f0f2;
+  --text: #17171c;
+  --text-secondary: #6b6b76;
+  --text-disabled: #a9a9b2;
+  --primary: #0e9f9a;          /* OmniMusic 品牌色：青绿 */
+  --on-primary: #ffffff;
+  --primary-soft: #e2f5f4;
+  --border: #e6e6ea;
+  --danger: #e5484d;
+  --success: #2f9e5b;
+  --warning: #d9822b;
+  --mask: rgba(10, 10, 14, 0.45);
+  --shadow: rgba(20, 20, 30, 0.12);
+  --cover-accent: #5fd4cf;
+
+  /* 形状和密度 */
+  --radius: 10px;
+  --radius-lg: 16px;
+  --row-h: 40px;
+}
+
+[data-skin="dark"] {
+  --background: #121216;
+  --surface: #1b1b21;
+  --surface-variant: #24242c;
+  --text: #f2f2f5;
+  --text-secondary: #9a9aa6;
+  --text-disabled: #5d5d68;
+  --primary: #2cc5bf;
+  --on-primary: #06201f;
+  --primary-soft: #16302f;
+  --border: #2b2b34;
+  --mask: rgba(0, 0, 0, 0.6);
+  --shadow: rgba(0, 0, 0, 0.45);
+}
+
+/* 皮肤插件示例：黑胶夜色（社区插件） */
+[data-skin="vinyl-night"] {
+  --background: #15110e;
+  --surface: #1f1914;
+  --surface-variant: #2a221b;
+  --text: #f4ebe1;
+  --text-secondary: #b3a393;
+  --text-disabled: #6b5d50;
+  --primary: #e0a24f;
+  --on-primary: #2a1a05;
+  --primary-soft: #3a2b18;
+  --border: #33291f;
+  --mask: rgba(0, 0, 0, 0.6);
+  --shadow: rgba(0, 0, 0, 0.5);
+  --cover-accent: #f0c27a;
+  --radius: 6px;
+  --radius-lg: 10px;
+}
+
+/* 皮肤插件示例：薄荷（社区插件，紧凑密度） */
+[data-skin="mint"] {
+  --background: #f2f8f5;
+  --surface: #ffffff;
+  --surface-variant: #e6f2ec;
+  --text: #13261d;
+  --text-secondary: #5a7366;
+  --primary: #2f9e6e;
+  --primary-soft: #dcf1e6;
+  --border: #d5e7dd;
+  --radius: 14px;
+  --radius-lg: 22px;
+  --row-h: 34px;
+}
+
+/* 占位封面：用渐变代替真实图片 */
+.c1 { background: linear-gradient(135deg, #1fb6ad, #145f8c); }
+.c2 { background: linear-gradient(135deg, #f6a560, #c2456b); }
+.c3 { background: linear-gradient(135deg, #7a6ff0, #2b2d6e); }
+.c4 { background: linear-gradient(135deg, #f2d16b, #d9723b); }
+.c5 { background: linear-gradient(135deg, #3c4a5c, #11151c); }
+.c6 { background: linear-gradient(135deg, #9be3c2, #3b8f7a); }
+.c7 { background: linear-gradient(135deg, #f28fb3, #6b4fa0); }
+.c8 { background: linear-gradient(135deg, #a7c4e8, #4a6fa5); }
+.cover { position: relative; overflow: hidden; }
+.cover::after {           /* 封面高光，让渐变更像唱片封套 */
+  content: ""; position: absolute; inset: 0;
+  background: radial-gradient(120% 80% at 20% 10%, rgba(255,255,255,.28), transparent 55%);
+}

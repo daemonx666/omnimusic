@@ -1,0 +1,16 @@
+control_path,action,attempt,matched,observed_state,position_ms,queue_index
+session,next,1,true,PLAYING,0,1
+session,previous,1,true,PLAYING,0,0
+session,pause,1,true,PAUSED,1665,0
+session,play,1,true,PLAYING,1750,0
+session,pause,1,true,PAUSED,4971,0
+touch,play,1,true,PLAYING,4971,0
+touch,next,1,false,PLAYING,4971,0
+touch,next,2,true,PLAYING,0,1
+touch,previous,1,false,PLAYING,0,1
+touch,previous,2,false,PLAYING,0,1
+touch,previous,3,true,PLAYING,0,0
+touch,pause,1,true,PAUSED,1653,0
+touch,play,1,true,PLAYING,1750,0
+touch,pause,1,false,PLAYING,1750,0
+touch,pause,2,true,PAUSED,7678,0

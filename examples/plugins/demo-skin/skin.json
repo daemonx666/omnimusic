@@ -1,0 +1,18 @@
+{
+  "base": "dark",
+  "colors": {
+    "background": "#15110E",
+    "surface": "#1F1914",
+    "surfaceVariant": "#2A221B",
+    "text": "#F4EBE1",
+    "textSecondary": "#B3A393",
+    "textDisabled": "#6B5D50",
+    "primary": "#E0A24F",
+    "onPrimary": "#2A1A05",
+    "primarySoft": "#33291F",
+    "border": "#33291F",
+    "coverAccent": "#F0C27A"
+  },
+  "shape": { "radius": 6 },
+  "density": "compact"
+}

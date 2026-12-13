@@ -1,0 +1,83 @@
+# 平台能力与验证边界
+
+本记录描述当前接入，不代表已完成四端打包或真机验收。
+
+- Android：播放通知及媒体按键使用 audio_service；下载时前台服务保活，下载由 Dart 执行，系统结束进程后不保证继续下载。默认目录为应用专属目录；用户可通过系统目录选择器授权导出副本到公共目录。导出只接受应用私有文件，名称冲突时另取名称；失败时保留已创建的不完整副本。系统和第三方文档提供程序的授权、重名及中断行为仍需设备验证。Android 15 的数据同步前台服务受系统时间限制，超时后服务停止，下载不保证继续。本机应用使用 Android SDK 36、NDK 29.0.14206865。部分依赖另外请求 SDK 35、Build Tools 36.0.0 和 NDK 28.2.13676358，需要对应组件及既有许可。
+- macOS：安全作用域书签保存用户选定目录；原生浮动歌词可拖动。沙盒授权、后台播放及系统媒体控制需签名应用验证。
+- iOS 声明了音频后台模式、相机和局域网权限，使用系统选择器提供的安全作用域书签，并提供空间查询。默认禁用外部 JavaScript，可使用数据清单和皮肤。后台下载仍由应用管理，系统挂起进程后不保证继续。设备、组播授权和签名发布均未验证。
+- Windows：原生系统媒体控件提供播放、暂停、上一首、下一首、停止事件和曲目文字、进度及封面。原生浮动歌词可拖动，提供磁盘空间查询。尚未在 Windows 实机编译或验证。
+
+安全存储使用平台钥匙串或凭据管理器。Android 默认安全存储数据排除自动备份与设备迁移，普通应用数据仍遵循系统备份策略；自定义安全存储命名空间需要相应调整排除规则。迁移设备后需要重新输入凭据。
+
+Android 当前锁定 file_picker 10.3.10。Flutter 构建日志提示该依赖仍使用 Kotlin Gradle 插件。当前工具链能生成三种 ARM64 包。后续更新 Flutter 或 Android Gradle Plugin 时需要复核此依赖与内置 Kotlin 的兼容性，回归目录授权、文件导入和导出。
+
+CI 定义 macOS、iOS 无签名、Windows 和 Android 构建，工作流尚未运行。iOS 限制应用接入外部脚本，原生构建钩子仍包含 QuickJS，须用完整 Xcode 复核链接与运行行为。正式发布还需要平台签名、许可及真实设备验收。
+
+## Apple 构建和权限
+
+默认 iOS 配置保留手动输入 IPv4 的路径。若 Apple 已向此 App ID 授予组播能力，请在具备该权限的签名配置中将 Code Signing Entitlements 设为 `Runner/RunnerMulticast.entitlements`。只有描述文件实际允许时才能使用该配置。应用会在开启局域网时尝试发现设备，系统拒绝多播或广播不影响手动定向连接。对受保护目录的书签采用显式开启和释放访问权的方式，避免解析时重复持有。
+
+首轮 Apple 原生构建还需要 CocoaPods 依赖中音频库的 libmpv 归档。应在允许访问上游包源的环境完成并保留校验结果。此次在已安装的 macOS 命令行工具 SDK 单独验证了书签解析选项名和类型，也对两个 Runner 的 Swift 源文件做了语法解析。完整工程仍需可用的 Xcode 许可和对应系统 SDK。
+
+### 补做平台构建
+
+本机 Xcode 16.2（16C5032a）执行 `xcodebuild -license check` 和 `xcodebuild -checkFirstLaunchStatus` 均返回 69，`xcodebuild -showsdks` 明确提示许可尚未接受。需要由所有者阅读并接受 Xcode 许可，准备 macOS 和 iOS SDK 及 CocoaPods。先用完整的 Xcode 确认目标 SDK，再构建。iOS 命令不签名。
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+xcodebuild -showsdks
+flutter pub get --enforce-lockfile
+flutter build macos --release
+flutter build ios --release --no-codesign
+```
+
+Windows 需要已安装 Visual Studio 桌面 C++ 工作负载的主机，在项目根目录执行。
+
+```powershell
+flutter doctor -v
+flutter pub get --enforce-lockfile
+flutter build windows --release
+```
+
+安装到测试设备后，还需逐端测试首次权限拒绝、重新授权、受保护的凭据、文件选择、音频中断及后台恢复。桌面端检查媒体按键、控制中心或系统媒体控件和浮动歌词。真机播放、同一 Wi-Fi 与功耗的剩余项目见[验证记录](verification.md)。
+
+## Android 系统音乐权限
+
+从首页或设置选择导入系统音乐时，Android 13 及以上请求音乐和音频权限，旧系统请求存储读取权限。拒绝不会登记新的曲库目录。应用给出双语提示，可以打开系统的应用权限设置。在此次导入提示中打开设置并回到仍在运行的应用后，只查询一次当前授权状态。授权成功才继续导入，仍拒绝就停止，不再自动弹出权限对话框。系统若已回收应用，重新打开后可再次点导入。共享目录需要用户再次操作，不会因这次授权而自动开启。
+
+用户在系统里撤回读取权限后，保留曲库索引和旧队列。文件打开失败时，只对系统曲库原有映射检查音乐权限。权限仍有效或者文件来自其他目录时，只提示检查文件或重新扫描，避免申请无关权限。授权返回不自动重播，需主动选择歌曲或按播放。撤权、再次授权、应用冷启动和真实媒体会话的复查见[验证记录](verification.md)。
+
+## Android 用户选定的音乐目录
+
+音乐目录使用系统文档树的持久只读授权。主存储上的音频在可安全直读且真实路径位于选中目录内时沿用原路径；其他文档提供器的音频和同名 LRC 会流式复制到应用的免备份私有目录。重复扫描优先以大小和修改时间复用副本；提供器不提供可靠元数据时，目录标记为需要手动刷新；刷新时重新读取内容并比对摘要，云端目录可能产生较长等待和流量。文件发生变化会新建副本，不会自动删除旧副本或失败时产生的部分文件；空间不足会报告扫描失败并保留旧曲库。移除目录时可释放持久只读授权；同时用于下载导出的目录需保留导出所需授权。系统授权、第三方提供器的文档树行为和真机权限变更仍需验证。
+
+## 应用图标
+
+四端使用同一套唱片和音符图形。Android 另有自适应图标及媒体通知的单色资源，Windows ICO 含九种尺寸。Apple 使用资源目录指定的尺寸，iOS 不带透明通道。颜色仅用于安装图标，不改变运行时皮肤。
+
+在项目根目录按批次编号生成，每次命令最多写入三个资源。先查询批次数，再执行编号 0 至总数减一的所需批次。以下命令仅更新首批图标。
+
+```bash
+dart run tool/render_brand.dart --count
+dart run tool/render_brand.dart 0
+```
+
+## Android 原生插件回调检查
+
+[独立小程序](../tool/android_plugin_check.c)从指定的测试包内加载 ARM64 库，检查返回值复制、同一分配器释放、失败回调、含零字节的输入及销毁。只在已安装本地测试包的专用 Android 35 ARM64 测试机上运行。以下命令使用 macOS 上的 Android NDK。先设置 `ANDROID_SERIAL` 指向该机。示例把单独的测试程序放在系统临时目录，不要求修改应用或提供凭据。
+
+```bash
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+CC="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android35-clang"
+QA_DIR="$(mktemp -d)" || exit 1
+"$CC" -std=gnu11 -O2 -Wall -Wextra -Werror tool/android_plugin_check.c -o "$QA_DIR/bridge" -ldl || exit 1
+APK="$(adb -s "${ANDROID_SERIAL:?}" shell pm path io.github.daemonx666.omnimusic | head -n 1 | cut -d: -f2 | tr -d '\r')"
+test -n "$APK" || exit 1
+PROBE="/data/local/tmp/omni-bridge-$(basename "$QA_DIR")"
+adb -s "$ANDROID_SERIAL" shell test ! -e "$PROBE" || exit 1
+adb -s "$ANDROID_SERIAL" push "$QA_DIR/bridge" "$PROBE" || exit 1
+adb -s "$ANDROID_SERIAL" shell chmod 700 "$PROBE" || exit 1
+adb -s "$ANDROID_SERIAL" shell "$PROBE" "${APK}"'!/lib/arm64-v8a/libomni_js.so'
+```
+
+此程序使用受控的回调检查内存归属。应用层的 MD5、AES 和插件权限由 Flutter 回归分别覆盖，不能用本程序替代。

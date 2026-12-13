@@ -1,0 +1,979 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:audio_service/audio_service.dart';
+
+import 'package:flutter/foundation.dart';
+import 'package:media_kit/media_kit.dart' show Media;
+
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import 'core/db/store.dart';
+import 'core/db/record_protection.dart';
+import 'core/download/downloads.dart';
+import 'core/download/files.dart';
+import 'core/library/lyrics.dart';
+import 'core/library/health.dart';
+import 'core/library/collection.dart';
+import 'core/servers/personal.dart';
+import 'core/library/scanner.dart';
+import 'core/player/deck.dart';
+import 'core/plugins/plugins.dart';
+import 'core/plugins/package.dart';
+import 'core/skins/skin.dart';
+import 'core/sync/journal.dart';
+import 'core/transfer/lan.dart';
+
+part 'listening.dart';
+
+class MusicAccessDenied implements Exception {
+  final bool audio, deviceLibrary, playback;
+  const MusicAccessDenied({
+    required this.audio,
+    required this.deviceLibrary,
+    this.playback = false,
+  });
+}
+
+class Workspace extends ChangeNotifier {
+  final Store db;
+  final String home;
+  Workspace(this.db, this.home);
+  static Future<Workspace> open() async {
+    final dir = await getApplicationSupportDirectory();
+    await dir.create(recursive: true);
+    final app = Workspace(
+      Store(File(p.join(dir.path, 'music.sqlite'))),
+      dir.path,
+    );
+    await app.init();
+    return app;
+  }
+
+  final health = SourceHealth();
+  late final PersonalSources personal = PersonalSources(db, health);
+  late final Plugins plugins;
+  StreamSubscription<PluginCallEvent>? _events;
+  int _lyricGeneration = 0, lyricOffset = 0;
+  String _lyricDisplay = '';
+  bool _disposed = false, _receiving = false;
+  bool get translation => settings['translation'] != false;
+  bool get desktopLyrics => settings['desktopLyrics'] == true;
+  bool get desktop => Platform.isMacOS || Platform.isWindows;
+  int get lyricTime => deck.position.value.inMilliseconds - lyricOffset;
+  late final Scanner scanner;
+  late final Journal journal;
+  late final CollectionTools collections = CollectionTools(journal);
+  late final Deck deck;
+  late final Downloads downloads;
+  late final Lan lan;
+  final settings = <String, dynamic>{};
+  final logs = <String>[];
+  final songs = <String, Song>{};
+  List<Song> _local = const [];
+  Object _libraryVersion = Object();
+  ({int albums, int artists, int duration})? _summary;
+
+  List<Song> get local => _local;
+  Object get libraryVersion => _libraryVersion;
+
+  // A scan publishes one read-only snapshot. Counting every track during a
+  // playback or theme repaint wastes work and allocates two fresh sets.
+  set local(Iterable<Song> songs) {
+    _local = List<Song>.unmodifiable(songs);
+    _libraryVersion = Object();
+    _summary = null;
+  }
+
+  ({int albums, int artists, int duration}) get librarySummary {
+    final cached = _summary;
+    if (cached != null) return cached;
+    final albums = <String>{}, artists = <String>{};
+    int duration = 0;
+    for (final song in _local) {
+      albums.add(song.album);
+      artists.add(song.artist);
+      duration += song.ms;
+    }
+    return _summary = (
+      albums: albums.length,
+      artists: artists.length,
+      duration: duration,
+    );
+  }
+
+  List<Lyric> lyrics = [];
+  Skin skin = Skin({});
+  bool scanning = false;
+  final scanProgress = ValueNotifier<ScanProgress>((
+    processed: 0,
+    total: 0,
+    saving: false,
+  ));
+  String? _mediaRevision;
+  void _showScan(ScanProgress value) {
+    if (!_disposed) scanProgress.value = value;
+  }
+
+  bool _foreground = true, _rescan = false, _manualPending = false;
+  Set<String> get manualTrees =>
+      Set<String>.from(settings['manualTrees'] ?? []);
+  bool _autoRoot(String root) => !manualTrees.contains(root);
+  Future<void>? _scanTask;
+  final appearance = ValueNotifier<int>(0);
+  final homeSourcesVersion = ValueNotifier<(int, String?)>((0, null));
+  (Skin, String, Object?, int)? _lastAppearance;
+  int _styleVersion = 0, _skinRequest = 0;
+  int failed = 0;
+  String? _lyricKey;
+  void Function(Json)? onPrompt;
+  void Function(String)? onNotice;
+  void Function(MusicAccessDenied)? onMusicAccessDenied;
+  Future<bool> Function(String, List<String>, int)? accept;
+  final watchers = <String, StreamSubscription<FileSystemEvent>>{};
+  Timer? debounce, periodic;
+  List<String> get roots => List<String>.from(settings['roots'] ?? []);
+  String get lang =>
+      settings['language'] ??
+      (Platform.localeName.startsWith('zh') ? 'zh' : 'en');
+  void changed() {
+    if (_disposed) return;
+    final stamp = (skin, lang, settings['theme'] as Object?, _styleVersion);
+    if (_lastAppearance != stamp) {
+      _lastAppearance = stamp;
+      appearance.value++;
+    }
+    notifyListeners();
+  }
+
+  void log(String message) {
+    final safe = scrub(message);
+    logs.insert(
+      0,
+      '${DateTime.now().toIso8601String().substring(11, 19)}  ${safe.substring(0, safe.length.clamp(0, 280))}',
+    );
+    if (logs.length > 100) logs.removeLast();
+    changed();
+  }
+
+  Future<void> set(String name, dynamic value) async {
+    if (name == 'style') _styleVersion++;
+    if (name == 'style' || name == 'theme' || name == 'skin') _skinRequest++;
+    settings[name] = value;
+    plugins.language = lang;
+    await db.put('app', 'settings', settings);
+    changed();
+  }
+
+  Future<void> init() async {
+    settings.addAll(await db.read('app', 'settings'));
+    await personal.init();
+    db.writePrivate = (key, value) => personal.vault.put('track.$key', value);
+    db.readPrivate = (key) => personal.vault.read('track.$key');
+    db.protection = RecordProtection(personal.vault.read, personal.vault.put);
+    try {
+      await db.protectIdentifiers();
+    } catch (_) {
+      log(
+        'Secure storage unavailable · some private sources need to be reconnected',
+      );
+    }
+    settings['device'] ??= uid();
+    settings['folder'] ??= p.join(
+      Platform.isMacOS
+          ? p.join(Platform.environment['HOME'] ?? home, 'Music')
+          : Platform.isAndroid
+          ? (await getExternalStorageDirectory())?.path ?? home
+          : home,
+      'OmniMusic',
+    );
+    if (Platform.isAndroid) {
+      final private = p.join(
+        (await getExternalStorageDirectory())?.path ?? home,
+        'OmniMusic',
+      );
+      if (settings['folder'] != private) {
+        settings['previousDownloadFolder'] = settings['folder'];
+        settings['folder'] = private;
+      }
+    }
+    await db.put('app', 'settings', settings);
+    journal = Journal(db, settings['device']);
+    await journal.load();
+    await collections.load();
+    scanner = Scanner(db, p.join(home, 'covers'));
+    plugins = Plugins(
+      db,
+      p.join(home, 'plugins'),
+      changed,
+      (j) => onPrompt?.call(j),
+      log,
+    )..language = lang;
+    await plugins.init();
+    _events = plugins.callEvents.listen((event) {
+      health.record(
+        event.pluginId,
+        event.capability,
+        event.elapsed,
+        event.error,
+      );
+      changed();
+    });
+    downloads = Downloads(
+      db,
+      plugins,
+      p.join(home, 'stream'),
+      settings,
+      changed,
+      importFile,
+    );
+    downloads.personal = personal;
+    downloads.coverDirectory = scanner.cache;
+    plugins.onRevoke = downloads.revoke;
+    downloads.health = health;
+    personal.onDisable = downloads.revoke;
+    await downloads.init();
+    lan = Lan(
+      db,
+      journal,
+      settings,
+      changed,
+      log,
+      (name, files, size) async =>
+          await accept?.call(name, files, size) ?? false,
+      (file, key) => importFile(file, key, preserveIdentity: key != null),
+      reload,
+    );
+    await applySkin(settings['skin'], save: false);
+    for (final dir in {
+      ...roots,
+      ...lan.shareRoots,
+      settings['folder'] as String,
+    }) {
+      if ((Platform.isMacOS || Platform.isIOS) && dir != '@media') {
+        try {
+          final resolved = await platform.invokeMethod<String>('restore', dir);
+          if (resolved != null && resolved != dir) {
+            await platform.invokeMethod('remember', resolved);
+            if (roots.contains(dir)) {
+              await set('roots', [
+                for (final item in roots) item == dir ? resolved : item,
+              ]);
+            }
+            if (lan.shareRoots.contains(dir)) {
+              await lan.setShareRoots([
+                for (final item in lan.shareRoots)
+                  item == dir ? resolved : item,
+              ]);
+            }
+            if (settings['folder'] == dir) await set('folder', resolved);
+          }
+        } catch (e) {
+          log(e.toString());
+        }
+      }
+    }
+    await reload();
+    if (Platform.isAndroid && roots.contains('@media') && local.isNotEmpty) {
+      _mediaRevision = settings['mediaRevision'] as String?;
+    }
+    final handler = Deck(db, (s) async {
+      if (s.key.startsWith('lan:')) {
+        try {
+          return Media(await lan.streamShared(s));
+        } on LibraryAccessDenied {
+          if (!_disposed) {
+            onNotice?.call(
+              lang == 'zh'
+                  ? '请先在对方设备上允许访问共享曲库'
+                  : 'Allow library access on the other device first.',
+            );
+          }
+          rethrow;
+        }
+      }
+      if (s.path != null || s.plugin == null) return localFile(s);
+      return downloads.stream(s);
+    }, log);
+    deck = Platform.isAndroid || Platform.isMacOS || Platform.isIOS
+        ? await AudioService.init<Deck>(
+            builder: () => handler,
+            config: const AudioServiceConfig(
+              androidNotificationChannelId:
+                  'io.github.daemonx666.omnimusic.playback',
+              androidNotificationChannelName: 'OmniMusic',
+              androidNotificationIcon: 'drawable/omni_playback',
+            ),
+          )
+        : handler;
+    deck.onLocalUnavailable = (song) {
+      if (!_disposed) unawaited(reportUnavailable(song));
+    };
+    await deck.init(songs);
+    lan.onShareRevoked = (id) async {
+      if (!_disposed && await deck.revokeShared(id) && !_disposed) {
+        onNotice?.call(
+          lang == 'zh'
+              ? '共享授权已结束，播放已停止'
+              : 'Shared library access ended. Playback stopped.',
+        );
+      }
+    };
+    lan.onHandoff = (keys, index, ms, stillValid) async {
+      if (_receiving ||
+          _disposed ||
+          !lan.open ||
+          settings['allowHandoff'] == false) {
+        return false;
+      }
+      _receiving = true;
+      try {
+        final version = deck.actionVersion;
+        bool active() =>
+            !_disposed &&
+            lan.open &&
+            settings['allowHandoff'] != false &&
+            stillValid();
+        final selection = await lan.resolveHandoff(keys, songs);
+        if (!active() || deck.actionVersion != version) return false;
+        return await deck.receive(selection, index, ms, stillValid: active);
+      } catch (e) {
+        log('LAN · $e');
+        return false;
+      } finally {
+        _receiving = false;
+      }
+    };
+    if (desktop) deck.position.addListener(_displayLyrics);
+    if (Platform.isWindows) {
+      platform.setMethodCallHandler((call) async {
+        if (call.method != 'mediaCommand') return;
+        switch (call.arguments) {
+          case 'play':
+            await deck.play();
+          case 'pause':
+            await deck.pause();
+          case 'next':
+            await deck.skipToNext();
+          case 'previous':
+            await deck.skipToPrevious();
+          case 'stop':
+            await deck.stop();
+        }
+      });
+    }
+    plugins.player = () => {
+      'state': {
+        'playing': deck.playing,
+        'position': deck.position.value.inMilliseconds,
+      },
+      'lyrics': lyrics.map((e) => e.text).toList(),
+    };
+    deck.events.addListener(_playing);
+    _playing();
+    foreground(true);
+    if (settings['lan'] == true) {
+      lan.start().catchError((Object e) => log(e.toString()));
+    }
+    unawaited(checkUpdates());
+  }
+
+  Future<void> checkUpdates({bool reportLimit = false}) async {
+    GitHubRateLimit? limited;
+    for (final id in plugins.installed.keys.toList()) {
+      if (_disposed) return;
+      try {
+        final previous = plugins.installed[id];
+        await plugins.check(id, auto: settings['autoUpdate'] == true);
+        if (_disposed) return;
+        final next = plugins.installed[id];
+        if (previous != null && next != null && !identical(previous, next)) {
+          if (settings['skin'] == id) await refreshUpdatedSkin(id, previous);
+          if (_disposed) return;
+          if ((previous['features'] as List).contains('home') ||
+              (next['features'] as List).contains('home')) {
+            homeSourcesVersion.value = (homeSourcesVersion.value.$1 + 1, id);
+          }
+        }
+      } catch (e) {
+        if (e is GitHubRateLimit) limited = e;
+        log('$id · $e');
+      }
+    }
+    if (reportLimit && limited != null) throw limited;
+  }
+
+  Future<void> reload() async {
+    final all = await db.library();
+    songs
+      ..clear()
+      ..addEntries(all.map((s) => MapEntry(s.key, s)));
+    local = all.where((s) => s.path != null);
+    changed();
+  }
+
+  Future<void> importFile(
+    String file,
+    String? key, {
+    bool preserveIdentity = false,
+  }) async {
+    final result = await scanner.scan(
+      p.dirname(file),
+      files: [file],
+      sourceKey: key,
+      preserveIdentity: preserveIdentity,
+      incremental: true,
+    );
+    if (result.failed > 0) throw FileSystemException('Metadata', file);
+    await reload();
+  }
+
+  bool get supportsDeviceMusic => Platform.isAndroid;
+
+  Future<void> reportUnavailable(Song song) async {
+    if (_disposed) return;
+    // A missing download or a broken file must not request broad access.
+    final path = song.path;
+    if (supportsDeviceMusic && path != null && roots.contains('@media')) {
+      try {
+        final match = await db.rows(
+          "SELECT 1 FROM files WHERE path=? AND track=? AND root='@media'",
+          [path, song.key],
+        );
+        if (match.isNotEmpty && !_disposed) {
+          final audio = (await platform.invokeMethod<int>('sdk') ?? 33) >= 33;
+          final access = audio ? Permission.audio : Permission.storage;
+          if (!await access.isGranted &&
+              !_disposed &&
+              onMusicAccessDenied != null) {
+            onMusicAccessDenied!(
+              MusicAccessDenied(
+                audio: audio,
+                deviceLibrary: true,
+                playback: true,
+              ),
+            );
+            return;
+          }
+        }
+      } catch (e) {
+        if (!_disposed) log('Music access check · ${e.runtimeType}');
+      }
+    }
+    if (!_disposed) {
+      onNotice?.call(
+        lang == 'zh'
+            ? '无法播放这首歌，请检查文件是否可读或重新扫描曲库'
+            : 'Cannot play this track. Check the file or rescan your library.',
+      );
+    }
+  }
+
+  Future<void> addRoot(String root, {bool prompt = true}) async {
+    if (root != '@media' && (Platform.isMacOS || Platform.isIOS)) {
+      await platform.invokeMethod('remember', root);
+    }
+    if (supportsDeviceMusic && !root.startsWith('@tree:')) {
+      final sdk = await platform.invokeMethod<int>('sdk') ?? 33;
+      final permission = sdk >= 33 ? Permission.audio : Permission.storage;
+      final access = prompt
+          ? await permission.request()
+          : await permission.status;
+      if (!access.isGranted) {
+        if (!prompt) return;
+        throw MusicAccessDenied(
+          audio: sdk >= 33,
+          deviceLibrary: root == '@media',
+        );
+      }
+      if (prompt && sdk >= 33) await Permission.notification.request();
+    }
+    if (_disposed) return;
+    await set('roots', {...roots, root}.toList());
+    await scan();
+  }
+
+  Future<void> stopWatching(String root) async {
+    await watchers.remove(root)?.cancel();
+    await set('roots', roots..remove(root));
+    if (root.startsWith('@tree:')) {
+      if (manualTrees.contains(root)) {
+        await set('manualTrees', (manualTrees..remove(root)).toList());
+      }
+      final uri = root.substring(6);
+      if (uri != settings['downloadTree']) {
+        await platform.invokeMethod<void>('forgetMusicTree', uri);
+      }
+    }
+  }
+
+  void foreground(bool active) {
+    if (_disposed) return;
+    _foreground = active;
+    periodic?.cancel();
+    debounce?.cancel();
+    if (!active) {
+      if (Platform.isAndroid || Platform.isIOS) {
+        unawaited(
+          db.customStatement('PRAGMA shrink_memory').catchError((Object e) {
+            if (!_disposed) log('SQLite · ${e.runtimeType}');
+          }),
+        );
+      }
+      return;
+    }
+    if (roots.any(_autoRoot)) unawaited(scan(automatic: true));
+    periodic = Timer.periodic(const Duration(seconds: 22), (_) {
+      if (!scanning &&
+          roots.any((root) => _autoRoot(root) && !watchers.containsKey(root))) {
+        unawaited(scan(automatic: true));
+      }
+    });
+  }
+
+  Future<void> scan({bool automatic = false}) {
+    if (_disposed) return Future.value();
+    final pending = _scanTask;
+    if (pending != null) {
+      _rescan = true;
+      _manualPending |= !automatic;
+      return pending;
+    }
+    final run = _scan(automatic).whenComplete(() {
+      scanning = false;
+      _scanTask = null;
+      if (_rescan && _foreground && !_disposed) {
+        _rescan = false;
+        final manual = _manualPending;
+        _manualPending = false;
+        unawaited(scan(automatic: !manual));
+      }
+    });
+    _scanTask = run;
+    return run;
+  }
+
+  Future<void> _scan(bool automatic) async {
+    scanning = true;
+    final previous = failed;
+    failed = 0;
+    final show = !automatic || local.isEmpty;
+    if (show) {
+      _showScan((processed: 0, total: 0, saving: false));
+      changed();
+    }
+    final watch = Stopwatch()..start();
+    bool dirty = false;
+    for (final root in roots) {
+      if (automatic && !_autoRoot(root)) continue;
+      try {
+        List<String>? files;
+        String? revision;
+        if (root.startsWith('@tree:')) {
+          final data = await platform.invokeMapMethod<String, dynamic>(
+            'scanMusicTree',
+            root.substring(6),
+          );
+          if (data == null || data['files'] is! List) {
+            throw StateError('Music folder unavailable');
+          }
+          if (!roots.contains(root) || _disposed) continue;
+          final manual = manualTrees;
+          if (data['requiresManualRefresh'] == true
+              ? manual.add(root)
+              : manual.remove(root)) {
+            await set('manualTrees', manual.toList());
+          }
+          final result = await scanner.scan(
+            root,
+            files: List<String>.from(data['files']),
+            onProgress: show ? _showScan : null,
+            sidecars: Map<String, String>.from(data['sidecars'] ?? const {}),
+            documents: Map<String, String>.from(data['documents'] ?? const {}),
+            names: Map<String, String>.from(data['names'] ?? const {}),
+            incremental: data['complete'] != true,
+          );
+          failed += result.failed + (data['failed'] as int? ?? 0);
+          dirty |= result.changed.isNotEmpty || result.absent.isNotEmpty;
+          continue;
+        }
+        if (root == '@media') {
+          if (supportsDeviceMusic) {
+            final sdk = await platform.invokeMethod<int>('sdk') ?? 33;
+            if (!await (sdk >= 33 ? Permission.audio : Permission.storage)
+                .isGranted) {
+              _mediaRevision = null;
+              throw StateError('Media permission expired');
+            }
+            if (sdk >= 30) {
+              revision = await platform.invokeMethod<String>('mediaRevision');
+              if (automatic && revision != null && revision == _mediaRevision) {
+                continue;
+              }
+            }
+          }
+          files = await platform.invokeListMethod<String>('media');
+          if (files == null) throw StateError('MediaStore unavailable');
+        } else if (!watchers.containsKey(root)) {
+          try {
+            watchers[root] = Directory(root)
+                .watch(recursive: true)
+                .listen(
+                  (_) {
+                    if (!_foreground || _disposed) return;
+                    debounce?.cancel();
+                    debounce = Timer(
+                      const Duration(milliseconds: 900),
+                      () => scan(automatic: true),
+                    );
+                  },
+                  onError: (Object e) {
+                    watchers.remove(root)?.cancel();
+                    log(e.toString());
+                  },
+                  onDone: () {
+                    watchers.remove(root);
+                  },
+                );
+          } on FileSystemException catch (e) {
+            log(e.toString());
+          } on UnsupportedError catch (e) {
+            log(e.toString());
+          }
+        }
+        final r = await scanner.scan(
+          root,
+          files: files,
+          onProgress: show ? _showScan : null,
+        );
+        if (root == '@media') {
+          _mediaRevision = r.failed == 0 ? revision : null;
+          if (settings['mediaRevision'] != _mediaRevision) {
+            await set('mediaRevision', _mediaRevision);
+          }
+        }
+        failed += r.failed;
+        dirty |= r.changed.isNotEmpty || r.absent.isNotEmpty;
+      } catch (e) {
+        failed++;
+        log(
+          root.startsWith('@tree:')
+              ? 'Music folder · ${e.runtimeType}'
+              : '$root · $e',
+        );
+      }
+    }
+    scanning = false;
+    if (_disposed) return;
+    if (dirty) {
+      await reload();
+      log(
+        'Scan · ${local.length} · ${watch.elapsedMilliseconds} ms · $failed errors',
+      );
+    }
+    if (show || previous != failed || dirty) changed();
+  }
+
+  /// Convert legacy full-skin settings to overrides against the old package.
+  Future<void> refreshUpdatedSkin(String id, Json previous) async {
+    if (settings['skin'] != id || _disposed) return;
+    final installed = plugins.installed[id];
+    final revision = _skinRequest;
+    final oldStyle = settings['style'];
+    Json? oldData;
+    if (oldStyle is Map &&
+        previous['skin'] is String &&
+        previous['dir'] is String) {
+      try {
+        oldData = object(
+          jsonDecode(
+            await File(p.join(previous['dir'], safeName(previous['skin'])))
+                .readAsString(),
+          ),
+        );
+      } catch (_) {
+        // If the old package cannot be read, retain the existing overrides.
+      }
+    }
+    if (_disposed ||
+        revision != _skinRequest ||
+        settings['skin'] != id ||
+        !identical(installed, plugins.installed[id])) {
+      return;
+    }
+    if (oldStyle is Map && oldData != null) {
+      Json delta(Map current, Map base) {
+        final result = <String, dynamic>{};
+        for (final entry in current.entries) {
+          final key = entry.key.toString(),
+              value = entry.value,
+              old = base[entry.key];
+          if (value is Map && old is Map) {
+            final nested = delta(value, old);
+            if (nested.isNotEmpty) result[key] = nested;
+          } else if (jsonEncode(value) != jsonEncode(old)) {
+            result[key] = value;
+          }
+        }
+        return result;
+      }
+
+      final overrides = delta(oldStyle, oldData);
+      if (jsonEncode(overrides) != jsonEncode(oldStyle)) {
+        final request = ++_skinRequest;
+        _styleVersion++;
+        settings['style'] = overrides;
+        try {
+          await db.put('app', 'settings', settings);
+        } catch (_) {
+          if (request == _skinRequest && !_disposed) {
+            settings['style'] = oldStyle;
+            _styleVersion++;
+            changed();
+          }
+          rethrow;
+        }
+        if (request != _skinRequest ||
+            _disposed ||
+            settings['skin'] != id ||
+            !identical(installed, plugins.installed[id])) {
+          return;
+        }
+      }
+    }
+    await applySkin(id, save: false);
+  }
+
+  Future<void> applySkin(String? id, {bool save = true, String? base}) async {
+    final request = ++_skinRequest;
+    final installed = id == null ? null : plugins.installed[id];
+    final Skin next;
+    try {
+      if (id != null && (installed == null || installed['enabled'] != true)) {
+        throw const FormatException('skin.source');
+      }
+      final root = installed?['dir'] as String?;
+      final data = id == null
+          ? <String, dynamic>{'base': ?base}
+          : object(
+              jsonDecode(
+                await plugins.file(id, installed!['skin']).readAsString(),
+              ),
+            );
+      final merged = <String, dynamic>{...data};
+      if (!save && settings['style'] is Map) {
+        for (final entry in object(settings['style']).entries) {
+          final original = merged[entry.key];
+          merged[entry.key] = original is Map && entry.value is Map
+              ? {...original, ...entry.value as Map}
+              : entry.value;
+        }
+      }
+      next = Skin(merged, root);
+      await next.load();
+    } catch (e) {
+      if (request != _skinRequest ||
+          _disposed ||
+          (id != null && !identical(installed, plugins.installed[id]))) {
+        return;
+      }
+      final detail =
+          e is FormatException &&
+              RegExp(r'^[a-zA-Z0-9_.-]+$').hasMatch(e.message)
+          ? e.message
+          : 'skin.json';
+      if (installed != null) {
+        installed['error'] = lang == 'zh'
+            ? '无法加载皮肤 · $detail'
+            : 'Skin unavailable · $detail';
+      }
+      log('Skin · $detail');
+      return;
+    }
+    if (request != _skinRequest ||
+        _disposed ||
+        (id != null &&
+            (!identical(installed, plugins.installed[id]) ||
+                installed?['enabled'] != true))) {
+      return;
+    }
+    if (save) {
+      // Switch all three settings together. Never persist an intermediate
+      // combination of the new colors, old theme mode, and previous skin ID.
+      final values = <String, dynamic>{
+        'style': <String, dynamic>{'base': ?base},
+        'theme': next.data['base'] ?? 'system',
+        'skin': id,
+      };
+      final previous = {
+        for (final k in values.keys)
+          if (settings.containsKey(k)) k: settings[k],
+      };
+      settings.addAll(values);
+      try {
+        await db.put('app', 'settings', settings);
+      } catch (e) {
+        if (request == _skinRequest && !_disposed) {
+          settings.removeWhere((key, _) => values.containsKey(key));
+          settings.addAll(previous);
+          log('Skin save · ${e.runtimeType}');
+        }
+        return;
+      }
+      if (request != _skinRequest || _disposed) return;
+    }
+    if (installed != null) installed.remove('error');
+    skin = next;
+    changed();
+  }
+
+  void _playing() {
+    final s = deck.current;
+    if (s != null && (s.path != null || songs[s.key]?.path == null)) {
+      songs[s.key] = s;
+    }
+    if (s?.key != _lyricKey) {
+      _lyricKey = s?.key;
+      lyrics = [];
+      lyricOffset = 0;
+      if (s != null) unawaited(reloadLyrics(s));
+    }
+    if (Platform.isWindows) {
+      unawaited(
+        _native('nowPlaying', {
+          'title': s?.title ?? '',
+          'artist': s?.artist ?? '',
+          'album': s?.album ?? '',
+          'cover': s?.cover,
+          'playing': deck.playing,
+          'duration': deck.length.value.inMilliseconds,
+          'position': deck.position.value.inMilliseconds,
+        }),
+      );
+    }
+    _displayLyrics();
+    changed();
+  }
+
+  Future<List<Lyric>> fetchLyrics(Song s) async {
+    final binding = await db.read('lyricBinding', s.key);
+    if (binding.isNotEmpty) return Lyric.parse(binding);
+    final local = await db.rows(
+      'SELECT lyrics FROM files WHERE track=? AND lyrics IS NOT NULL LIMIT 1',
+      [s.key],
+    );
+    if (local.isNotEmpty && local.first['lyrics'] != '') {
+      return Lyric.parse({'lrc': local.first['lyrics']});
+    }
+    final cache = await db.read('lyrics', s.key);
+    final desired = List<String>.from(settings['lyricsOrder'] ?? []);
+    final origin = cache['_omniLyrics'];
+    final priorOrder = origin is Map ? origin['order'] : null;
+    if (cache.isNotEmpty &&
+        (priorOrder == null && desired.isEmpty ||
+            priorOrder is List && listEquals(priorOrder, desired))) {
+      return Lyric.parse(cache);
+    }
+    final enabled = plugins.providers('searchLyrics').toSet();
+    final order = <String>{...desired, ...enabled};
+    final calls = [
+      if (plugins.providers('lyrics').contains(s.plugin)) (s.plugin!, 'lyrics'),
+      for (final id in order)
+        if (enabled.contains(id)) (id, 'searchLyrics'),
+    ];
+    for (final (id, action) in calls) {
+      try {
+        final Json args;
+        if (action == 'lyrics') {
+          final source = await db.resolveSourceId(s);
+          args = {
+            'id': source,
+            'song': {...s.pluginData, 'id': source},
+          };
+        } else {
+          args = s.publicData..remove('key');
+        }
+        final result = object(await plugins.call(id, action, args));
+        final data = <String, dynamic>{
+          for (final field in ['lines', 'lrc', 'translation'])
+            if (result[field] != null) field: result[field],
+          '_omniLyrics': {
+            'order': desired,
+            'source': id,
+            'version': plugins.installed[id]?['version'],
+          },
+        };
+        if (jsonEncode(data).length > 2097152) {
+          throw const FormatException('Lyrics too large');
+        }
+        final lines = Lyric.parse(data);
+        if (lines.isNotEmpty) {
+          if (listEquals(
+            desired,
+            List<String>.from(settings['lyricsOrder'] ?? []),
+          )) {
+            await db.put('lyrics', s.key, data);
+          }
+          return lines;
+        }
+      } catch (e) {
+        log('Lyrics · $id · ${scrub(e)}');
+      }
+    }
+    // A failed refresh after a priority change must not discard offline lyrics.
+    return Lyric.parse(cache);
+  }
+
+  Future<void> preferLyrics(String id) async {
+    final enabled = plugins.providers('searchLyrics').toSet();
+    if (!enabled.contains(id)) return;
+    final order = <String>{
+      id,
+      ...List<String>.from(settings['lyricsOrder'] ?? [])
+          .where(enabled.contains),
+      ...enabled,
+    }.toList();
+    await set('lyricsOrder', order);
+    final current = deck.current;
+    if (current != null) await reloadLyrics(current);
+  }
+
+  Future<void> like(Song s) async {
+    await journal.edit(
+      journal.likes.contains(s.key) ? 'unlike' : 'like',
+      song: s,
+    );
+    songs[s.key] = s;
+    changed();
+  }
+
+  Future<void> close() async {
+    _disposed = true;
+    _lyricGeneration++;
+    deck.events.removeListener(_playing);
+    if (desktop) {
+      deck.position.removeListener(_displayLyrics);
+      await _native('desktopLyrics', {'visible': false});
+    }
+    if (Platform.isWindows) platform.setMethodCallHandler(null);
+    await _events?.cancel();
+    personal.close();
+    debounce?.cancel();
+    periodic?.cancel();
+    for (final watcher in watchers.values) {
+      await watcher.cancel();
+    }
+    await _scanTask;
+    await lan.stop();
+    await plugins.close();
+    await downloads.close();
+    await deck.close();
+    await db.close();
+    scanProgress.dispose();
+    appearance.dispose();
+    homeSourcesVersion.dispose();
+  }
+}

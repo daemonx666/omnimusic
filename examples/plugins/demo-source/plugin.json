@@ -1,0 +1,9 @@
+{
+  "id": "omni.demo.source",
+  "name": "Open Audio · Demo",
+  "version": "1.0.0",
+  "author": "OmniMusic",
+  "main": "index.js",
+  "playback": "stream",
+  "permissions": { "network": ["archive.org", "*.archive.org"] }
+}

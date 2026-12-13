@@ -1,0 +1,1070 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart';
+import 'package:media_kit/media_kit.dart';
+
+import '../db/store.dart';
+
+enum Mode { normal, repeat, one, shuffle }
+
+class Deck extends BaseAudioHandler {
+  final Store db;
+  final Future<Media> Function(Song) resolve;
+  final void Function(String) error;
+  Deck(this.db, this.resolve, this.error);
+  void Function(Song)? onLocalUnavailable;
+
+  void _unavailable(Song song) {
+    error('Local audio unavailable');
+    if (_tentativeHandoff != actionVersion) onLocalUnavailable?.call(song);
+  }
+
+  final events = ValueNotifier(0);
+  final position = ValueNotifier(Duration.zero);
+  final length = ValueNotifier(Duration.zero);
+  late final player = Player(
+    configuration: const PlayerConfiguration(bufferSize: 4 * 1024 * 1024),
+  );
+  final tracks = <Song>[];
+  final recent = <String>[];
+  final counts = <String, int>{};
+  final gains = <String, double>{};
+  final remaining = ValueNotifier<Duration?>(null);
+  bool stopAfterTrack = false, normalizeVolume = false;
+  DateTime? sleepUntil;
+  Timer? _sleepTimer, _nativeAdvance;
+  double _sleepLevel = 1;
+  bool _counted = false, _finishing = false, _closed = false;
+  bool _advanced = false;
+  Duration _startAt = Duration.zero;
+  Timer? _localStart;
+
+  void _clearProbe() {
+    _localStart?.cancel();
+    _localStart = null;
+  }
+
+  void _watchLocalStart() {
+    if (_closed ||
+        opening ||
+        !playing ||
+        _advanced ||
+        current?.path == null ||
+        _tentativeHandoff == actionVersion) {
+      _clearProbe();
+      return;
+    }
+    final epoch = _epoch;
+    _localStart ??= Timer(const Duration(seconds: 6), () async {
+      _localStart = null;
+      final song = current;
+      if (_closed ||
+          epoch != _epoch ||
+          opening ||
+          _advanced ||
+          !playing ||
+          song == null ||
+          song.path == null) {
+        return;
+      }
+      // mpv can remain unpaused after a file changes or the decoder rejects
+      // its contents. End only this attempt, leaving the queue available.
+      final stopped = ++_epoch;
+      loaded = false;
+      _nativeAdvance?.cancel();
+      _publish();
+      _unavailable(song);
+      try {
+        await _nativeOp(stopped, () async {
+          await player.stop();
+          if (stopped == _epoch) await session.setActive(false);
+        });
+        if (stopped == _epoch && !_closed) await persist();
+      } catch (e) {
+        if (!_closed) error('Local playback stop · ${e.runtimeType}');
+      }
+    });
+  }
+
+  int _actions = 0, playRevision = 0;
+  int? _tentativeHandoff;
+  bool _handoffCrossed = false;
+  int get actionVersion => _actions;
+  Future<void> _nativeTail = Future<void>.value();
+  Future<void> _nativeOp(int epoch, Future<void> Function() work) {
+    final next = _nativeTail.then((_) async {
+      if (epoch == _epoch && !_closed) await work();
+    });
+    _nativeTail = next.catchError((Object _) {});
+    return next;
+  }
+
+  List<Song> Function()? radio;
+  int fadeSeconds = 10;
+  double get trackGain => gains[current?.key] ?? 0;
+  double get effectiveVolume =>
+      (volume * pow(10, trackGain / 20) * _sleepLevel).clamp(0, 100).toDouble();
+  Future<void> _audioLevel() async {
+    if (loaded && playing) await player.setVolume(effectiveVolume);
+  }
+
+  Future<void> setTrackGain(double dbValue) async {
+    final song = current;
+    if (song == null || !dbValue.isFinite) return;
+    gains[song.key] = dbValue.clamp(-18, 6).toDouble();
+    await db.put('gain', song.key, {'db': trackGain});
+    await _audioLevel();
+    events.value++;
+  }
+
+  Future<void> setNormalization(bool enabled) async {
+    await (player.platform as dynamic).setProperty(
+      'replaygain',
+      enabled ? 'track' : 'no',
+    );
+    normalizeVolume = enabled;
+    await persist();
+    events.value++;
+  }
+
+  Future<void> scheduleSleep({
+    Duration? after,
+    bool endOfTrack = false,
+    int fade = 10,
+  }) async {
+    if (after != null &&
+        (after <= Duration.zero || after > const Duration(hours: 24))) {
+      throw ArgumentError('Invalid sleep duration');
+    }
+    final changedBoundary = stopAfterTrack != endOfTrack;
+    _sleepTimer?.cancel();
+    stopAfterTrack = endOfTrack;
+    fadeSeconds = fade.clamp(0, 60);
+    sleepUntil = after == null || endOfTrack ? null : DateTime.now().add(after);
+    remaining.value = sleepUntil?.difference(DateTime.now());
+    _sleepLevel = 1;
+    if (changedBoundary && loaded && current != null) {
+      // Rebuild the native playlist so gapless preloading cannot cross this boundary.
+      await select(
+        index,
+        at: position.value,
+        autoplay: playing,
+        continuation: true,
+      );
+    }
+    if (sleepUntil != null || stopAfterTrack) {
+      _sleepTimer = Timer.periodic(
+        const Duration(milliseconds: 250),
+        (_) => _tick(),
+      );
+    }
+    await _audioLevel();
+    events.value++;
+  }
+
+  void _tick() {
+    if (_closed || _finishing) return;
+    final delta =
+        sleepUntil?.difference(DateTime.now()) ??
+        (stopAfterTrack && length.value > Duration.zero
+            ? length.value - position.value
+            : null);
+    if (delta == null) return;
+    if (sleepUntil != null && delta <= Duration.zero) {
+      unawaited(_finishSleep());
+      return;
+    }
+    if (remaining.value?.inSeconds != delta.inSeconds) remaining.value = delta;
+    final gain = fadeSeconds == 0
+        ? 1.0
+        : (delta.inMilliseconds / (fadeSeconds * 1000))
+              .clamp(0.0, 1.0)
+              .toDouble();
+    if (gain != _sleepLevel) {
+      _sleepLevel = gain;
+      unawaited(_audioLevel());
+    }
+  }
+
+  Future<void> _finishSleep() async {
+    if (_finishing || _closed) return;
+    _finishing = true;
+    _sleepTimer?.cancel();
+    remaining.value = null;
+    sleepUntil = null;
+    stopAfterTrack = false;
+    try {
+      if (loaded) await pause();
+    } finally {
+      _sleepLevel = 1;
+      _finishing = false;
+      events.value++;
+    }
+  }
+
+  late AudioSession session;
+  int index = -1, _base = 0, _epoch = 0, _lastSave = 0;
+  bool opening = false;
+  double volume = 85;
+  Mode mode = Mode.normal;
+  Song? get current =>
+      index < 0 || index >= tracks.length ? null : tracks[index];
+  bool get playing => loaded && player.state.playing;
+  final _listeners = <StreamSubscription<dynamic>>[];
+  Future<void> init(Map<String, Song> songs) async {
+    session = await AudioSession.instance;
+    await session.configure(const AudioSessionConfiguration.music());
+    recent.addAll(
+      (await db.rows(
+        'SELECT track FROM history ORDER BY played DESC LIMIT 100',
+      )).map((e) => e['track'] as String),
+    );
+    for (final row in await db.rows('SELECT track,plays FROM history')) {
+      counts[row['track']] = row['plays'];
+    }
+    for (final e in (await db.records('gain')).entries) {
+      gains[e.key] = ((e.value['db'] as num?) ?? 0).clamp(-18, 6).toDouble();
+    }
+    final state = await db.read('app', 'playback');
+    volume = (state['volume'] as num?)?.toDouble() ?? 85;
+    mode = Mode.values[state['mode'] ?? 0];
+    if (state['normalize'] == true) {
+      try {
+        await (player.platform as dynamic).setProperty('replaygain', 'track');
+        normalizeVolume = true;
+      } catch (e) {
+        error(e.toString());
+      }
+    }
+    await player.setVolume(volume);
+    _listeners.addAll([
+      session.interruptionEventStream.listen((e) {
+        if (e.begin) pause();
+      }),
+      session.becomingNoisyEventStream.listen((_) {
+        pause();
+      }),
+      player.stream.playing.listen((p) {
+        // At EOF the decoder emits playing=false and completed=true together.
+        // Let the completion handler publish the next load or a real pause.
+        if (!p && player.state.completed) return;
+        if (!opening && !_closed) {
+          _publish();
+          if (p) {
+            if (!_counted) unawaited(_audioLevel());
+            _remember();
+          }
+        }
+      }),
+      player.stream.duration.listen((d) {
+        if (d > Duration.zero) length.value = d;
+      }),
+      player.stream.error.listen((message) {
+        error(current?.path == null ? message : 'Local audio decoder error');
+      }),
+      player.stream.position.listen((d) {
+        if (opening || !loaded || _closed) return;
+        position.value = d;
+        if (!_advanced && playing && d > _startAt) {
+          _advanced = true;
+          _clearProbe();
+          _remember();
+        }
+        if (now() - _lastSave > 5000) {
+          _lastSave = now();
+          persist();
+        }
+      }),
+      player.stream.playlist.listen((list) {
+        final next = _base + list.index;
+        if (!opening &&
+            loaded &&
+            !_closed &&
+            list.medias.isNotEmpty &&
+            next != index &&
+            next >= 0 &&
+            next < tracks.length) {
+          if (_tentativeHandoff == actionVersion) _handoffCrossed = true;
+          index = next;
+          _counted = false;
+          _advanced = false;
+          _startAt = Duration.zero;
+          position.value = Duration.zero;
+          length.value = Duration(milliseconds: current!.ms);
+          // playlist-playing-pos can arrive between the old EOF and START_FILE.
+          if (player.state.completed && !playing) return;
+          unawaited(_audioLevel());
+          _publish();
+          _remember();
+        }
+      }),
+      player.stream.completed.listen((done) {
+        _nativeAdvance?.cancel();
+        if (done && !opening && loaded && !_closed) {
+          if (_tentativeHandoff == actionVersion) {
+            _handoffCrossed = true;
+            return;
+          }
+          final groupSize = player.state.playlist.medias.length;
+          final hasNext =
+              index - _base + 1 < groupSize ||
+              (groupSize > 1 && player.state.playlistMode == PlaylistMode.loop);
+          if (stopAfterTrack || _finishing) {
+            unawaited(_finishSleep());
+          } else if (hasNext) {
+            // libmpv reports an EOF for each entry. Reopening here would stop
+            // its gapless transition. Recover only if that transition stalls.
+            final epoch = _epoch, action = actionVersion;
+            _nativeAdvance = Timer(const Duration(seconds: 2), () {
+              if (!_closed &&
+                  epoch == _epoch &&
+                  action == actionVersion &&
+                  loaded &&
+                  !opening &&
+                  player.state.completed) {
+                unawaited(_advance(automatic: true));
+              }
+            });
+          } else if (mode == Mode.one) {
+            select(index, automatic: true);
+          } else if (index == tracks.length - 1 &&
+              radio != null &&
+              mode == Mode.normal) {
+            unawaited(_moreRadio(automatic: true));
+          } else if (index + 1 < tracks.length || mode != Mode.normal) {
+            unawaited(_advance(automatic: true));
+          } else {
+            unawaited(_pause(automatic: true));
+          }
+        }
+      }),
+    ]);
+    final separate = state['queueRecord'] == true;
+    final stored = separate ? await db.read('app', 'playbackQueue') : state;
+    final ids = List<String>.from(stored['queue'] ?? [])
+        .map(publicTrackKey)
+        .toList();
+    final originalIndex = (state['index'] as int? ?? 0).clamp(
+      0,
+      max(0, ids.length - 1),
+    );
+    final retained = ids
+        .asMap()
+        .entries
+        .where((e) => songs.containsKey(e.value))
+        .toList();
+    tracks.addAll(retained.map((e) => songs[e.value]!));
+    _publishQueue();
+    if (tracks.isNotEmpty) {
+      final matching = retained.indexWhere((e) => e.key == originalIndex);
+      final next = retained.indexWhere((e) => e.key > originalIndex);
+      index = matching >= 0
+          ? matching
+          : next >= 0
+          ? next
+          : tracks.length - 1;
+      position.value = Duration(
+        milliseconds: matching >= 0
+            ? max(0, (state['position'] as int? ?? 0))
+            : 0,
+      );
+      length.value = Duration(milliseconds: current!.ms);
+      _publish();
+    }
+  }
+
+  // Keep system media IPC bounded even when Play all contains thousands of
+  // tracks. Queue controls in the app continue to use the full list.
+  static const systemQueueLimit = 101;
+  int _windowStart = 0, _queueRevision = 0, _storedRevision = -1;
+  Future<void> _saveTail = Future<void>.value();
+  void _publishQueue() {
+    _queueRevision++;
+    _windowStart = _centeredOffset;
+    _sendWindow();
+  }
+
+  void _sendWindow() {
+    queue.add(
+      tracks
+          .skip(_windowStart)
+          .take(systemQueueLimit)
+          .map(_item)
+          .toList(growable: false),
+    );
+  }
+
+  int get _centeredOffset => (index - systemQueueLimit ~/ 2).clamp(
+    0,
+    max(0, tracks.length - systemQueueLimit),
+  );
+  void _updateWindow() {
+    if (index < 0 || index >= tracks.length) return;
+    if (index < _windowStart + 12 ||
+        index >= _windowStart + systemQueueLimit - 12) {
+      final next = _centeredOffset;
+      if (next != _windowStart) {
+        _windowStart = next;
+        _sendWindow();
+      }
+    }
+  }
+
+  bool loaded = false;
+  Future<void> persist() {
+    if (_tentativeHandoff == actionVersion) return Future<void>.value();
+    final separate = tracks.length > systemQueueLimit;
+    final revision = _queueRevision;
+    final state = <String, dynamic>{
+      if (separate)
+        'queueRecord': true
+      else
+        'queue': tracks.map((e) => e.key).toList(),
+      'index': index,
+      'mode': mode.index,
+      'normalize': normalizeVolume,
+      'volume': volume,
+      'position': position.value.inMilliseconds,
+    };
+    final ids = separate && revision != _storedRevision
+        ? tracks.map((s) => s.key).toList(growable: false)
+        : null;
+    final operation = _saveTail.then((_) async {
+      if (ids != null && revision != _storedRevision) {
+        await db.transaction(() async {
+          await db.put('app', 'playbackQueue', {'queue': ids});
+          await db.put('app', 'playback', state);
+        });
+        _storedRevision = revision;
+      } else {
+        await db.put('app', 'playback', state);
+      }
+    });
+    _saveTail = operation.catchError((Object e) => error(e.toString()));
+    return operation;
+  }
+
+  void _remember() {
+    final s = current;
+    if (s == null ||
+        (s.path != null && !_advanced) ||
+        _counted ||
+        _closed ||
+        !playing ||
+        _tentativeHandoff == actionVersion) {
+      return;
+    }
+    _counted = true;
+    counts[s.key] = (counts[s.key] ?? 0) + 1;
+    playRevision++;
+    recent.remove(s.key);
+    recent.insert(0, s.key);
+    if (recent.length > 100) recent.removeLast();
+    unawaited(
+      db.recordPlay(s.key).catchError((Object e) => error(e.toString())),
+    );
+    persist();
+    events.value++;
+  }
+
+  MediaItem _item(Song s) => MediaItem(
+    id: s.key,
+    title: s.title,
+    artist: s.artist,
+    album: s.album,
+    duration: Duration(milliseconds: s.ms),
+    artUri: s.cover == null ? null : Uri.file(s.cover!),
+  );
+  void _publish() {
+    _watchLocalStart();
+    _updateWindow();
+    mediaItem.add(current == null ? null : _item(current!));
+    playbackState.add(
+      PlaybackState(
+        controls: [
+          MediaControl.skipToPrevious,
+          playing ? MediaControl.pause : MediaControl.play,
+          MediaControl.skipToNext,
+        ],
+        systemActions: const {MediaAction.seek},
+        androidCompactActionIndices: const [0, 1, 2],
+        processingState: current == null
+            ? AudioProcessingState.idle
+            : opening
+            ? AudioProcessingState.loading
+            : AudioProcessingState.ready,
+        playing: playing,
+        updatePosition: position.value,
+        queueIndex: current == null ? null : index - _windowStart,
+      ),
+    );
+    events.value++;
+  }
+
+  Future<void> _moreRadio({bool automatic = false}) async {
+    final generate = radio;
+    final next = generate?.call() ?? [];
+    if (next.isNotEmpty && generate != null) {
+      if (automatic) {
+        await _replace(next, 0, automatic: true, station: generate);
+      } else {
+        await startRadio(next, generate);
+      }
+    } else {
+      radio = null;
+      await _pause(automatic: automatic);
+    }
+  }
+
+  Future<void> startRadio(List<Song> list, List<Song> Function() generate) =>
+      _replace(list, 0, station: generate);
+
+  Future<void> replace(List<Song> list, [int start = 0]) =>
+      _replace(list, start);
+
+  Future<void> _replace(
+    List<Song> list,
+    int start, {
+    bool automatic = false,
+    List<Song> Function()? station,
+  }) async {
+    if (_closed || start < 0 || start >= list.length) return;
+    final ticket = automatic ? _actions : ++_actions;
+    final copy = List<Song>.of(list);
+    final requested = copy[start];
+    // Never discard a working queue for a file we cannot actually read.
+    if (requested.path != null && !await _readable(requested.path!)) {
+      if (ticket == _actions && !_closed) _unavailable(requested);
+      return;
+    }
+    if (ticket != _actions || _closed) return;
+    await db.transaction(() async {
+      for (final s in copy.where(
+        (s) => s.plugin != null || s.key.startsWith('lan:'),
+      )) {
+        await db.retainSource(s);
+      }
+    });
+    if (ticket != _actions || _closed) return;
+    radio = station;
+    if (station != null) mode = Mode.normal;
+    tracks
+      ..clear()
+      ..addAll(copy);
+    _publishQueue();
+    await select(start, automatic: automatic);
+  }
+
+  Future<void> select(
+    int i, {
+    Duration at = Duration.zero,
+    bool autoplay = true,
+    bool continuation = false,
+    bool automatic = false,
+    bool Function()? stillValid,
+  }) async {
+    if (i < 0 || i >= tracks.length) return;
+    if (!automatic) _actions++;
+    final epoch = ++_epoch;
+    if (!continuation) _counted = false;
+    _advanced = false;
+    _startAt = at;
+    opening = true;
+    loaded = false;
+    index = i;
+    _base = i;
+    position.value = at;
+    length.value = Duration(milliseconds: current!.ms);
+    _publish();
+    try {
+      await _nativeOp(epoch, player.stop);
+      if (epoch != _epoch) return;
+      if (stillValid?.call() == false) return;
+      final first = await resolve(tracks[i]);
+      if (epoch != _epoch || stillValid?.call() == false) return;
+      // The decoder need not have loaded the first file when open() returns.
+      // Pass the offset into the native load hook instead of racing a seek.
+      // A start offset belongs to one playback only. A native loop would
+      // reapply it on every pass, so that first pass uses the normal tail.
+      var localLoop =
+          mode == Mode.repeat &&
+          _tentativeHandoff != actionVersion &&
+          !stopAfterTrack &&
+          at == Duration.zero &&
+          tracks.length > 1 &&
+          tracks.length <= 50 &&
+          tracks.every((s) => s.path != null);
+      final group = [at > Duration.zero ? first.copyWith(start: at) : first];
+      if (!stopAfterTrack && mode != Mode.one && mode != Mode.shuffle) {
+        // Only preload a contiguous, readable run. A revoked MediaStore
+        // path may still exist. Giving the bad URL to mpv can skip the whole
+        // playlist or loop continuously without producing any sound.
+        final checked = <String>{?tracks[i].path};
+        Future<bool> available(String path) async =>
+            !checked.add(path) || await _readable(path);
+        final batch = tracks.skip(i + 1).take(49).toList(growable: false);
+        for (final candidate in batch) {
+          final path = candidate.path;
+          if (path == null || !await available(path)) break;
+          if (_closed || epoch != _epoch) return;
+          group.add(Media(Uri.file(path).toString()));
+        }
+        localLoop &= group.length == tracks.length - i;
+        if (localLoop && i > 0) {
+          final head = <Media>[];
+          for (final candidate in tracks.take(i).toList(growable: false)) {
+            final path = candidate.path!;
+            if (!await available(path)) {
+              localLoop = false;
+              break;
+            }
+            if (_closed || epoch != _epoch) return;
+            head.add(Media(Uri.file(path).toString()));
+          }
+          if (localLoop) {
+            group.insertAll(0, head);
+            _base = 0;
+          }
+        }
+      }
+      if (_closed || epoch != _epoch || stillValid?.call() == false) return;
+      await _nativeOp(epoch, () async {
+        final nativeMode = localLoop && group.length == tracks.length
+            ? PlaylistMode.loop
+            : PlaylistMode.none;
+        if (player.state.playlistMode != nativeMode) {
+          await player.setPlaylistMode(nativeMode);
+        }
+        if (epoch != _epoch) return;
+        await player.open(
+          Playlist(group, index: localLoop ? i : 0),
+          play: false,
+        );
+        if (epoch != _epoch) return;
+        loaded = true;
+        if (!autoplay || !await session.setActive(true) || epoch != _epoch) {
+          return;
+        }
+        await player.setVolume(effectiveVolume);
+        if (epoch != _epoch || stillValid?.call() == false) return;
+        await player.play();
+        if (epoch == _epoch) _remember();
+      });
+    } catch (e) {
+      if (epoch == _epoch) {
+        final song = current;
+        if (song != null && song.path != null && e is FileSystemException) {
+          _unavailable(song);
+        } else {
+          error(e.toString());
+        }
+      }
+    } finally {
+      if (epoch == _epoch) {
+        opening = false;
+        _publish();
+        await persist();
+      }
+    }
+  }
+
+  /// Acknowledge only after the decoder advances. Do not overwrite commands
+  /// issued by the listener while the handoff is in flight.
+  Future<bool> receive(
+    List<Song> list,
+    int start,
+    int positionMs, {
+    bool Function()? stillValid,
+  }) async {
+    if (stillValid?.call() == false ||
+        list.isEmpty ||
+        start < 0 ||
+        start >= list.length ||
+        positionMs < 0 ||
+        opening ||
+        _closed) {
+      return false;
+    }
+    final before = actionVersion;
+    final oldRadio = radio;
+    final previouslyCounted = _counted;
+    final previous = List<Song>.of(tracks);
+    final oldIndex = index, oldPosition = position.value, wasPlaying = playing;
+    radio = null;
+    tracks
+      ..clear()
+      ..addAll(list);
+    _publishQueue();
+    final expected = before + 1;
+    _tentativeHandoff = expected;
+    _handoffCrossed = false;
+    try {
+      await select(
+        start,
+        at: Duration(milliseconds: positionMs),
+        stillValid: stillValid,
+      ).timeout(const Duration(seconds: 6));
+      final wait = Stopwatch()..start();
+      while (wait.elapsedMilliseconds < 5500 &&
+          stillValid?.call() != false &&
+          actionVersion == expected &&
+          !_handoffCrossed &&
+          !_closed &&
+          loaded) {
+        if (index != start ||
+            player.state.completed ||
+            (player.state.playlist.medias.isNotEmpty &&
+                player.state.playlist.index >= 0 &&
+                _base + player.state.playlist.index != start)) {
+          _handoffCrossed = true;
+          break;
+        }
+        if (index == start &&
+            _base + player.state.playlist.index == start &&
+            !player.state.completed &&
+            playing &&
+            !player.state.buffering &&
+            position.value.inMilliseconds > positionMs + 30 &&
+            position.value.inMilliseconds - positionMs < 6000) {
+          bool valid() =>
+              !_closed &&
+              actionVersion == expected &&
+              !_handoffCrossed &&
+              stillValid?.call() != false &&
+              index == start &&
+              !player.state.completed &&
+              _base + player.state.playlist.index == start;
+          try {
+            await db.transaction(() async {
+              for (final song in list) {
+                await db.retainSource(song);
+                if (!valid()) throw const _HandoffCancelled();
+              }
+            });
+          } on _HandoffCancelled {
+            break;
+          }
+          if (!valid()) break;
+          _tentativeHandoff = null;
+          _remember();
+          return true;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+      }
+      if (!_closed &&
+          actionVersion == expected &&
+          stillValid?.call() != false) {
+        error(
+          'Handoff did not advance · loaded=$loaded playing=$playing '
+          'buffering=${player.state.buffering} offset=${position.value.inMilliseconds - positionMs} ms',
+        );
+      }
+    } catch (e) {
+      error(e.toString());
+    } finally {
+      if (_tentativeHandoff == expected) _tentativeHandoff = null;
+    }
+    if (actionVersion == expected && !_closed) {
+      _counted = previouslyCounted;
+      radio = oldRadio;
+      tracks
+        ..clear()
+        ..addAll(previous);
+      _publishQueue();
+      if (previous.isEmpty) {
+        await stop();
+      } else {
+        await select(
+          oldIndex,
+          at: oldPosition,
+          autoplay: wasPlaying,
+          continuation: true,
+        );
+      }
+    }
+    return false;
+  }
+
+  Future<void> edit(void Function(List<Song>) change) async {
+    final song = current, at = position.value, was = playing;
+    change(tracks);
+    _publishQueue();
+    if (tracks.isEmpty) {
+      radio = null;
+      await stop();
+      return;
+    }
+    final dest = song == null ? -1 : tracks.indexOf(song);
+    await select(
+      dest < 0 ? index.clamp(0, tracks.length - 1) : dest,
+      autoplay: was,
+      at: dest < 0 ? Duration.zero : at,
+      continuation: dest >= 0,
+    );
+  }
+
+  Future<void> enqueueAll(List<Song> songs, {bool next = false}) async {
+    if (songs.isEmpty) return;
+    _actions++;
+    await db.transaction(() async {
+      for (final song in songs.where(
+        (s) => s.plugin != null || s.key.startsWith('lan:'),
+      )) {
+        await db.retainSource(song);
+      }
+    });
+    if (next && loaded && mode != Mode.shuffle && mode != Mode.one) {
+      await edit((q) => q.insertAll(index + 1, songs));
+    } else {
+      tracks.insertAll(next ? index + 1 : tracks.length, songs);
+      if (index < 0) index = 0;
+      // The decoder only knows about the previous queue. Finish its tail,
+      // then let the completion handler reach the new entries before looping.
+      if (loaded || opening) {
+        await _nativeOp(_epoch, () async {
+          if (player.state.playlistMode == PlaylistMode.loop) {
+            await player.setPlaylistMode(PlaylistMode.none);
+          }
+        });
+      }
+      _publishQueue();
+      _publish();
+      await persist();
+    }
+  }
+
+  Future<void> setMode(Mode value) async {
+    mode = value;
+    if (loaded) {
+      await select(
+        index,
+        at: position.value,
+        autoplay: playing,
+        continuation: true,
+      );
+    } else {
+      _publish();
+      await persist();
+    }
+  }
+
+  Future<void> setVolume(double v) async {
+    volume = v.clamp(0, 100);
+    await player.setVolume(effectiveVolume);
+    events.value++;
+    await persist();
+  }
+
+  Future<void> _fade(bool up) async {
+    final epoch = _epoch;
+    for (int i = 1; i <= 5 && epoch == _epoch; i++) {
+      await player.setVolume(effectiveVolume * (up ? i : 5 - i) / 5);
+      await Future<void>.delayed(const Duration(milliseconds: 12));
+    }
+  }
+
+  @override
+  Future<void> play() async {
+    _actions++;
+    if (!loaded || player.state.completed) {
+      await select(index, at: loaded ? Duration.zero : position.value);
+      return;
+    }
+    final epoch = _epoch;
+    await _nativeOp(epoch, () async {
+      if (await session.setActive(true) && epoch == _epoch) {
+        await player.play();
+        if (epoch == _epoch) await _fade(true);
+      }
+    });
+  }
+
+  /// A closed HTTP connection does not discard an already buffered track.
+  /// Stop only the decoder reading this peer. Leave the queue and position
+  /// available for a fresh authorization check on an explicit play command.
+  Future<bool> revokeShared(String peerId) async {
+    if (_closed ||
+        (!opening && !loaded) ||
+        current?.key.startsWith('lan:$peerId:') != true) {
+      return false;
+    }
+    final at = position.value;
+    final tentative = _tentativeHandoff == actionVersion;
+    if (tentative) {
+      _handoffCrossed = true; // Let receive() restore the previous queue.
+    } else {
+      _actions++;
+    }
+    _nativeAdvance?.cancel();
+    final epoch = ++_epoch;
+    opening = false;
+    loaded = false;
+    await _nativeOp(epoch, () async {
+      await player.stop();
+      if (epoch == _epoch && !tentative) await session.setActive(false);
+    });
+    if (epoch != _epoch || _closed || tentative) return false;
+    position.value = at;
+    _publish();
+    await persist();
+    return epoch == _epoch && !_closed;
+  }
+
+  /// Pause a source after a confirmed handoff unless the user intervened.
+  Future<bool> pauseForHandoff(int version) async {
+    if (_closed || actionVersion != version) return false;
+    if (loaded || opening) {
+      await pause();
+      return !_closed && actionVersion == version + 1;
+    }
+    return !_closed && actionVersion == version;
+  }
+
+  @override
+  Future<void> pause() => _pause();
+
+  Future<void> _pause({bool automatic = false}) async {
+    if (!automatic) _actions++;
+    final cancelling = opening;
+    if (cancelling) {
+      ++_epoch;
+      opening = false;
+      loaded = false;
+    }
+    final epoch = _epoch;
+    await _nativeOp(epoch, () async {
+      if (playing) await _fade(false);
+      if (epoch != _epoch) return;
+      if (cancelling) {
+        await player.stop();
+      } else {
+        await player.pause();
+      }
+    });
+    if (epoch == _epoch && !_closed) {
+      _publish();
+      await persist();
+    }
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    _actions++;
+    if (opening) {
+      await select(index, at: position, continuation: true);
+      return;
+    }
+    final epoch = _epoch;
+    final was = playing;
+    await _nativeOp(epoch, () async {
+      if (was) await _fade(false);
+      if (epoch != _epoch) return;
+      if (!_advanced) {
+        _startAt = position;
+        _clearProbe();
+      }
+      if (loaded) await player.seek(position);
+      if (epoch != _epoch) return;
+      this.position.value = position;
+      if (was) await _fade(true);
+    });
+    if (epoch == _epoch && !_closed) {
+      _publish();
+      await persist();
+    }
+  }
+
+  @override
+  Future<void> skipToNext() => _advance();
+
+  Future<void> _advance({bool automatic = false}) async {
+    if (tracks.isEmpty) return;
+    if (index + 1 == tracks.length && radio != null && mode == Mode.normal) {
+      await _moreRadio(automatic: automatic);
+      return;
+    }
+    final step = mode == Mode.shuffle && tracks.length > 1
+        ? 1 + Random().nextInt(tracks.length - 1)
+        : 1;
+    await select((index + step) % tracks.length, automatic: automatic);
+  }
+
+  @override
+  Future<void> skipToPrevious() async {
+    if (tracks.isNotEmpty) await select((index - 1) % tracks.length);
+  }
+
+  @override
+  Future<void> skipToQueueItem(int index) async {
+    if (index < 0 || index >= queue.value.length) return;
+    await select(_windowStart + index);
+  }
+
+  @override
+  Future<void> stop() async {
+    _actions++;
+    ++_epoch;
+    opening = false;
+    loaded = false;
+    final epoch = _epoch;
+    await _nativeOp(epoch, () async {
+      await player.stop();
+      if (epoch == _epoch) await session.setActive(false);
+    });
+    if (epoch != _epoch || _closed) return;
+    if (tracks.isEmpty) {
+      index = -1;
+      position.value = Duration.zero;
+      length.value = Duration.zero;
+    }
+    await persist();
+    _publish();
+    await super.stop();
+  }
+
+  Future<void> close() async {
+    _closed = true;
+    _clearProbe();
+    _sleepTimer?.cancel();
+    _nativeAdvance?.cancel();
+    ++_epoch;
+    for (final s in _listeners) {
+      await s.cancel();
+    }
+    await persist();
+    await _nativeTail;
+    await player.dispose();
+  }
+}
+
+Future<bool> _readable(String path) async {
+  try {
+    final file = File(path);
+    if (!await file.exists()) return false;
+    final handle = await file.open();
+    try {
+      return await handle.readByte() >= 0;
+    } finally {
+      await handle.close();
+    }
+  } on FileSystemException {
+    return false;
+  } on ArgumentError {
+    return false;
+  }
+}
+
+Future<Media> localFile(Song song) async {
+  if (song.path == null || !await _readable(song.path!)) {
+    throw const FileSystemException('File unavailable');
+  }
+  return Media(Uri.file(song.path!).toString());
+}
+
+class _HandoffCancelled implements Exception {
+  const _HandoffCancelled();
+}

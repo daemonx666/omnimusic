@@ -1,0 +1,217 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:flutter/services.dart';
+import 'package:crypto/crypto.dart';
+import 'package:image/image.dart' as img;
+
+import 'package:path/path.dart' as p;
+
+import '../../ui/theme/omni_colors.dart';
+import '../db/store.dart';
+import '../plugins/package.dart';
+
+class Skin {
+  final Json data;
+  final String? root;
+  final warnings = <String>[];
+  final icons = <String, String>{};
+  String? font, display, background;
+  Skin(this.data, [this.root]);
+  double get radius =>
+      ((data['shape']?['radius'] as num?)?.toDouble() ?? 10).clamp(0, 32);
+  double get height => switch (data['density']) {
+    'compact' => 40,
+    'wide' => 64,
+    _ => 52,
+  };
+  double get dim =>
+      ((data['background']?['dim'] as num?)?.toDouble() ?? 0.35).clamp(0, 1);
+  OmniColors palette(Brightness b) {
+    final base = b == Brightness.dark ? OmniColors.dark : OmniColors.light;
+    Color? parse(String k) {
+      final hex = data['colors']?[k]?.toString();
+      if (hex == null) return null;
+      if (!RegExp(r'^#(?:[\da-fA-F]{6}|[\da-fA-F]{8})$').hasMatch(hex)) {
+        if (!warnings.contains(k)) warnings.add(k);
+        return null;
+      }
+      return Color(
+        int.parse(
+          hex.length == 7 ? 'ff${hex.substring(1)}' : hex.substring(1),
+          radix: 16,
+        ),
+      );
+    }
+
+    final primary = parse('primary') ?? base.primary;
+    final surface = parse('surface') ?? base.surface;
+    final text = parse('text') ?? base.text;
+    return base.copyWith(
+      background: parse('background'),
+      surface: surface,
+      surfaceVariant: parse('surfaceVariant'),
+      text: text,
+      textSecondary: parse('textSecondary'),
+      textDisabled: parse('textDisabled'),
+      primary: primary,
+      onPrimary:
+          parse('onPrimary') ??
+          (primary.computeLuminance() > .55
+              ? OmniColors.light.text
+              : base.onPrimary),
+      primarySoft: parse('primarySoft') ?? Color.lerp(surface, primary, .13),
+      border: parse('border'),
+      danger: parse('danger'),
+      success: parse('success'),
+      warning: parse('warning'),
+      mask: parse('mask'),
+      shadow: parse('shadow'),
+      coverAccent: parse('coverAccent'),
+    );
+  }
+
+  Future<void> load() async {
+    if (data['base'] != null &&
+        !{'dark', 'light', 'system'}.contains(data['base'])) {
+      throw const FormatException('skin.base');
+    }
+    if (data['density'] != null &&
+        !{'compact', 'standard', 'wide'}.contains(data['density'])) {
+      throw const FormatException('skin.density');
+    }
+    for (final key in ['colors', 'shape', 'fonts', 'icons', 'background']) {
+      if (data[key] != null && data[key] is! Map) {
+        throw FormatException('skin.$key');
+      }
+    }
+    if (data['shape']?['radius'] != null && data['shape']['radius'] is! num) {
+      throw const FormatException('skin.shape.radius');
+    }
+    if (data['background']?['dim'] != null &&
+        data['background']['dim'] is! num) {
+      throw const FormatException('skin.background.dim');
+    }
+    if (root == null) return;
+    for (final key in ['body', 'display']) {
+      final name = data['fonts']?[key];
+      if (name == null) continue;
+      final f = File(p.join(root!, safeName(name)));
+      if (await f.length() > 10485760 ||
+          !{'.ttf', '.otf'}.contains(p.extension(name))) {
+        throw FormatException('fonts.$key');
+      }
+      final family = 'omni-${root.hashCode}-$key';
+      await (FontLoader(
+        family,
+      )..addFont(f.readAsBytes().then((b) => ByteData.sublistView(b)))).load();
+      if (key == 'body') {
+        font = family;
+      } else {
+        display = family;
+      }
+    }
+    for (final e in object(data['icons'] ?? {}).entries) {
+      final f = File(p.join(root!, safeName(e.value)));
+      if (!f.path.endsWith('.svg') || !await f.exists()) {
+        throw FormatException('icons.${e.key}');
+      }
+      icons[e.key] = f.path;
+    }
+    final name = data['background']?['image'];
+    if (name != null) {
+      final file = p.join(root!, safeName(name));
+      final blur = ((data['background']['blur'] as num?)?.toInt() ?? 0).clamp(
+        0,
+        48,
+      );
+      final cacheDir = p.join(p.dirname(root!), '.skin-cache');
+      final token = '$file:$blur';
+      final task = _preparing.putIfAbsent(
+        token,
+        () => _background(file, cacheDir, blur),
+      );
+      try {
+        background = await task;
+      } finally {
+        if (identical(_preparing[token], task)) _preparing.remove(token);
+      }
+    }
+  }
+
+  static final _preparing = <String, Future<String>>{};
+
+  static Future<String> _background(String file, String dir, int blur) =>
+      Isolate.run(() {
+        final input = File(file);
+        if (input.lengthSync() > 16 * 1024 * 1024) {
+          throw const FormatException('background.image.bytes');
+        }
+        final bytes = input.readAsBytesSync();
+        final decoder = img.findDecoderForData(bytes);
+        final info = decoder?.startDecode(bytes);
+        if (decoder == null || info == null) {
+          throw const FormatException('background.image');
+        }
+        if (info.width <= 0 ||
+            info.height <= 0 ||
+            info.width > 16384 ||
+            info.height > 16384 ||
+            info.width * info.height > 16 * 1024 * 1024) {
+          throw const FormatException('background.image.dimensions');
+        }
+        final target = File(
+          p.join(dir, 'v2-${sha256.convert(bytes)}-$blur.jpg'),
+        );
+        if (!target.existsSync()) {
+          // Backgrounds are static. Never decode every frame of an animation.
+          final image = decoder.decodeFrame(0);
+          if (image == null) throw const FormatException('background.image');
+          final small = image.width >= image.height && image.width > 1600
+              ? img.copyResize(image, width: 1600)
+              : image.height > 1600
+              ? img.copyResize(image, height: 1600)
+              : image;
+          final jpg = img.encodeJpg(
+            blur == 0 ? small : img.gaussianBlur(small, radius: blur),
+          );
+          target.parent.createSync(recursive: true);
+          final stage = File(p.join(dir, '${uid()}.part'));
+          stage.writeAsBytesSync(jpg, flush: true);
+          // Concurrent skins with identical content share the completed file.
+          try {
+            stage.renameSync(target.path);
+          } on FileSystemException {
+            if (!target.existsSync()) rethrow;
+          }
+        }
+        return target.path;
+      });
+
+  Future<void> export(String parent, String title) async {
+    final id = 'skin.${uid()}';
+    final dir = await Directory(p.join(parent, id)).create();
+    await File(p.join(dir.path, 'plugin.json')).writeAsString(
+      jsonEncode({
+        'name': title,
+        'id': id,
+        'version': '1.0.0',
+        'skin': 'skin.json',
+      }),
+    );
+    await File(p.join(dir.path, 'skin.json'))
+        .writeAsString(const JsonEncoder.withIndent('  ').convert(data));
+    if (root != null) {
+      for (final name in {
+        data['background']?['image'],
+        ...object(data['fonts'] ?? {}).values,
+        ...object(data['icons'] ?? {}).values,
+      }.whereType<String>()) {
+        final dest = File(p.join(dir.path, safeName(name)));
+        await dest.parent.create(recursive: true);
+        await File(p.join(root!, name)).copy(dest.path);
+      }
+    }
+  }
+}
