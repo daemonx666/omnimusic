@@ -33,8 +33,16 @@ typedef struct {
 } Engine;
 
 // The allocator records a real allocation refusal independently of JS error text.
-// The header preserves max_align_t alignment on every supported platform.
-typedef union { max_align_t align; size_t size; } Allocation;
+// Keep the payload aligned after advancing past the allocation header.
+typedef union {
+  size_t size;
+#ifdef _WIN32
+  // MSVC's C headers omit max_align_t. Preserve the Windows heap alignment.
+  unsigned char padding[MEMORY_ALLOCATION_ALIGNMENT];
+#else
+  max_align_t align;
+#endif
+} Allocation;
 #define OMNI_LIMIT ((size_t)128u << 20)
 static void *omni_malloc(void *opaque, size_t size){
   Engine *e=opaque;

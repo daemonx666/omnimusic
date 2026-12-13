@@ -358,7 +358,7 @@ sh tool/check_no_hardcoded_colors.sh
 flutter test --no-pub --reporter expanded
 ```
 
-原生插件回调复测在 macOS 的 Flutter 测试产物上运行。八次独立创建引擎，分别确认成功调用的地址、无返回值的失败分支与包含零字节的非法参数。1024 个成功结果和 1024 次释放逐个匹配，无遗留或重复释放。另有 1024 次无效加密请求被拒绝。Windows 仍需构建并运行实际 DLL。
+原生插件回调复测在 macOS 的 Flutter 测试产物上运行。八次独立创建引擎，分别确认成功调用的地址、无返回值的失败分支与包含零字节的非法参数。1024 个成功结果和 1024 次释放逐个匹配，无遗留或重复释放。另有 1024 次无效加密请求被拒绝。[首次 Windows 原生编译](https://github.com/daemonx666/omnimusic/actions/runs/49065269269/job/150925989550)遇到 MSVC 的 C 头文件未声明 `max_align_t`。Windows 现在用 SDK 的 `MEMORY_ALLOCATION_ALIGNMENT` 确保内存头部之后的数据仍然对齐。工作流对 Flutter 测试产出的 `omni_js.dll` 执行相同的回调检查，结果见[构建记录](https://github.com/daemonx666/omnimusic/actions/workflows/verify.yml)。
 
 ```bash
 python3 -B tool/check_plugin_bridge.py build/native_assets/macos/libomni_js.dylib

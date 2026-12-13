@@ -40,6 +40,8 @@ jobs:
         run: python3 -B -m unittest -q tool.test_android_playback_check
       - if: runner.os == 'macOS'
         run: python3 -B tool/check_plugin_bridge.py build/native_assets/macos/libomni_js.dylib
+      - if: runner.os == 'Windows'
+        run: python -B tool/check_plugin_bridge.py build/native_assets/windows/omni_js.dll
       - if: runner.os == 'macOS'
         run: flutter build macos --release
       - if: runner.os == 'macOS'
