@@ -1,18 +1,18 @@
 # OmniMusic 验证记录
 
-2026-12-13 · macOS arm64 · Flutter 3.50.1 · Dart 3.14.0。当前是本地开发版，未推送、未发布、未做正式签名。阶段成果与剩余事项见[开发清单](progress.md)。
+2026-12-13 · macOS arm64 · Flutter 3.50.1 · Dart 3.14.0。以下为本地开发版的验证记录，未发布、未做正式签名。远程构建结果见[GitHub Actions](https://github.com/daemonx666/omnimusic/actions/workflows/verify.yml)。阶段成果与剩余事项见[开发清单](progress.md)。
 
 ## 当前结论
 
 - 代码已在本地实现，主机回归和 Android ARM64 模拟器的播放稳定性检查通过。下表与[开发清单](progress.md)保留平台和设备限制。
 - 首版 G5 内存未达标。当前 Android 35 混合曲库优化包锁屏播放 **1809.72 秒，66 次换曲**。150 次采样均处于同一播放进程，未见停播。PSS 中位 **124.06 MB**、峰值 **125.86 MB**，136 次超过 120 MB。冷重开后亮屏播放 59 次均在阈值内。扫描后搜索并暂停时也有 129.29 MB 的记录。
-- macOS、iOS 和 Windows 应用尚未完成构建验证。M1 实机、实体手机、同一无线局域网、真实耗电、音频听感和两种外壳的一秒换肤仍需复核。见[构建条件](platforms.md)。
+- 本机未能构建 macOS、iOS 和 Windows 应用。M1 实机、实体手机、同一无线局域网、真实耗电、音频听感和两种外壳的一秒换肤仍需复核。见[构建条件](platforms.md)。
 
 ## 主机回归
 
 Apple M3、16 GiB 内存。静态分析、87 份 Dart 文件格式和语义颜色规则检查均通过。启用原生 QuickJS、libmpv、PCM 捕获、FFmpeg、已核验外部插件、真实服务及官方 LocalSend 核心后，最新主机用例 **164 项通过，0 跳过**，耗时 71 秒。另用默认配置运行，127 项通过、6 项跳过，耗时 39 秒。默认跳过的 WebDAV、RSS、Jellyfin、Navidrome 与两项官方 LocalSend 核心用例均已在扩展组执行。两组有重叠，不能相加。操作实际 Android 应用的测试另列。
 
-Android ARM64 构建、模拟器互测与扫描器检查完成。完整 macOS 和 iOS 应用构建、Windows 构建、实体设备网络与音频仍未验收。复测命令和环境见[平台说明](platforms.md)。此前绘制调整版的[曲库首页](evidence/android35-delivery-home.png)与[播放页](evidence/android35-delivery-player.png)使用混合曲库。[远程曲库](evidence/android35-shared.png)来自双端验证。
+Android ARM64 构建、模拟器互测与扫描器检查完成。[首次远程构建](https://github.com/daemonx666/omnimusic/actions/runs/49064143964/job/150922406825)的 macOS 任务通过了分析、格式检查、127 项默认测试（另有 6 项因环境条件跳过）和原生桥校验，生成了 macOS Release 应用（86.7 MB）和 iOS 无签名 Release 应用（40.4 MB）。实体设备网络与音频仍未验收。复测命令和环境见[平台说明](platforms.md)。此前绘制调整版的[曲库首页](evidence/android35-delivery-home.png)与[播放页](evidence/android35-delivery-player.png)使用混合曲库。[远程曲库](evidence/android35-shared.png)来自双端验证。
 
 临时 Jellyfin 测试库在一次高负载启动中未完成建库索引，主机测试还没开始即超时。修订准备流程后，明确刷新并确认三首测试曲都已被服务识别，再执行测试。最后一轮已确认三个临时服务退出、只读服务映像卸载。
 
@@ -75,8 +75,8 @@ LocalSend 客户端使用官方核心源码，反向测试仅在临时副本中�
 - 首次 Profile 熄屏 1806.4 秒，147 次采样、66 次换曲，未记录停止或进程重启。PSS 中位 186115 KiB，RSS 中位 315736 KiB。普通 input 模拟暂停未观察到预期变化，改用 Android 系统媒体命令后确认暂停、播放、下一首、上一首、暂停均有效。开启系统滑动锁屏后另在锁屏卡片逐项点击并核实相同的 5 个状态变化。这一轮连续检查期间只有熄屏，尚未启用滑动锁屏。
 - 首轮优化包熄屏 1804.4 秒，147 次采样、66 次切歌，未记录异常。PSS 中位 128139 KiB，RSS 中位 265344 KiB。此时尚未引入曲库分页读取与元数据延迟解析。
 - 分页优化后的首轮锁屏 1805.9 秒，146 次采样、65 次切歌，全部检测到锁屏，进程未重启。PSS 中位 116736 KiB，峰值 118453 KiB，RSS 中位 250296 KiB。有一次在曲尾记录到 PAUSED，下一首的系统会话时间戳晚 446 ms。此轮没有通过严格连续性检查。主机复现解码器与应用重复切歌，已调整为优先由 libmpv 自行衔接，新增自然换曲和循环状态回归。
-- macOS 与 iOS 都在 Xcode 许可阶段受阻，未接受协议。命令行工具已对两个项目的 4 份 Swift 源码进行语法解析，两个 Info.plist、4 份授权文件及两个 Xcode 工程通过格式校验。命令行工具的 Foundation SDK 单独验证了书签选项类型。没有进行完整工程的 SDK 类型检查或原生实机测试。
-- 当前主机无法运行 Windows 构建，需 Windows 与 Visual Studio 的桌面 C++ 工具链。仓库已配置四端 CI，未触发远程工作流。
+- 本机 macOS 与 iOS 构建在 Xcode 许可阶段受阻，未接受协议。命令行工具已对两个项目的 4 份 Swift 源码进行语法解析，两个 Info.plist、4 份授权文件及两个 Xcode 工程通过格式校验。命令行工具的 Foundation SDK 单独验证了书签选项类型。本机没有进行完整工程的 SDK 类型检查或原生实机测试。
+- 当前主机无法运行 Windows 构建，需 Windows 与 Visual Studio 的桌面 C++ 工具链。首次推送触发了远程工作流，Windows 在安装 Flutter 时未找到 unzip，后续已补充依赖检查。
 - Android 依赖 file_picker 仍使用旧 Kotlin Gradle 插件。当前工具链构建可用，升级 Flutter 前需复核。
 
 ## Android 锁屏与音频焦点

@@ -11,15 +11,15 @@
 
 Android 当前锁定 file_picker 10.3.10。Flutter 构建日志提示该依赖仍使用 Kotlin Gradle 插件。当前工具链能生成三种 ARM64 包。后续更新 Flutter 或 Android Gradle Plugin 时需要复核此依赖与内置 Kotlin 的兼容性，回归目录授权、文件导入和导出。
 
-CI 定义 macOS、iOS 无签名、Windows 和 Android 构建，工作流尚未运行。iOS 限制应用接入外部脚本，原生构建钩子仍包含 QuickJS，须用完整 Xcode 复核链接与运行行为。正式发布还需要平台签名、许可及真实设备验收。
+[GitHub Actions](https://github.com/daemonx666/omnimusic/actions/workflows/verify.yml) 在推送和拉取请求时检查 macOS、iOS 无签名、Windows 和 Android 构建。Windows 在安装 Flutter 前检查 unzip 是否可用。[首次云端构建](https://github.com/daemonx666/omnimusic/actions/runs/49064143964/job/150922406825)已生成 macOS Release 和 iOS 无签名 Release。iOS 限制应用接入外部脚本，原生构建钩子仍包含 QuickJS，需在签名应用中复核运行行为。正式发布还需要平台签名、许可及真实设备验收。
 
 ## Apple 构建和权限
 
 默认 iOS 配置保留手动输入 IPv4 的路径。若 Apple 已向此 App ID 授予组播能力，请在具备该权限的签名配置中将 Code Signing Entitlements 设为 `Runner/RunnerMulticast.entitlements`。只有描述文件实际允许时才能使用该配置。应用会在开启局域网时尝试发现设备，系统拒绝多播或广播不影响手动定向连接。对受保护目录的书签采用显式开启和释放访问权的方式，避免解析时重复持有。
 
-首轮 Apple 原生构建还需要 CocoaPods 依赖中音频库的 libmpv 归档。应在允许访问上游包源的环境完成并保留校验结果。此次在已安装的 macOS 命令行工具 SDK 单独验证了书签解析选项名和类型，也对两个 Runner 的 Swift 源文件做了语法解析。完整工程仍需可用的 Xcode 许可和对应系统 SDK。
+首轮 Apple 原生构建还需要 CocoaPods 依赖中音频库的 libmpv 归档。应在允许访问上游包源的环境完成并保留校验结果。此次在已安装的 macOS 命令行工具 SDK 单独验证了书签解析选项名和类型，也对两个 Runner 的 Swift 源文件做了语法解析。在本机复现完整构建仍需可用的 Xcode 许可和对应系统 SDK。
 
-### 补做平台构建
+### 本地复现平台构建
 
 本机 Xcode 16.2（16C5032a）执行 `xcodebuild -license check` 和 `xcodebuild -checkFirstLaunchStatus` 均返回 69，`xcodebuild -showsdks` 明确提示许可尚未接受。需要由所有者阅读并接受 Xcode 许可，准备 macOS 和 iOS SDK 及 CocoaPods。先用完整的 Xcode 确认目标 SDK，再构建。iOS 命令不签名。
 
