@@ -64,10 +64,12 @@ Inherit from light or dark, use relative asset paths, SVG play/pause icons and T
 
 - `layout` 支持 `vinyl`（经典黑胶）和 `portraitLyrics`（竖屏歌词），默认 `vinyl`。
 - `lyricMotion` 支持 `still`（静态）、`bounce`（轻弹）、`shake`（微抖），默认 `bounce`，应用于竖屏歌词。开启系统的减少动态效果时会静态显示。
-- 竖屏歌词使用当前曲目的封面作为背景。`colors.coverAccent` 用于无封面时的渐变及高亮，`fonts.display` 用于歌词大字。
+- `lyricScale`（0.7–1.6）、`lyricPosition`（-1 靠上，1 靠下）、`motionStrength`（0–2）、`dim`（0–0.8）和 `accent`（#RRGGBB）设置字号、位置、动效强度、背景遮罩和强调色。`backdrop` 可选 `cover` 或 `skin`。均可省略，超出范围时拒绝安装。
+- `background` 另支持 `x`、`y`（-1 至 1）和 `zoom`（1–4），设置图片焦点与缩放。
+- 竖屏歌词默认使用当前曲目的封面作为背景。`colors.coverAccent` 用于无封面时的渐变及高亮，`fonts.display` 用于歌词大字。
 - 通过现有的皮肤插件流程安装并应用。播放页的「播放外观」可分别覆盖布局与动效，也可以设回「跟随皮肤」。布局和动效字段都是可选项，旧皮肤可以继续使用。
 
-Set `player.layout` to `vinyl` or `portraitLyrics`, and `player.lyricMotion` to `still`, `bounce`, or `shake`. Users may override both defaults under Player appearance. The portrait layout uses the track's artwork, `colors.coverAccent` for the fallback and highlight, and `fonts.display` for the lyrics.
+Set `player.layout` to `vinyl` or `portraitLyrics`, and `player.lyricMotion` to `still`, `bounce`, or `shake`. Optional `player` fields are `lyricScale`, `lyricPosition`, `motionStrength`, `dim`, `accent` and `backdrop` (`cover` or `skin`). `background` also accepts `x`, `y` and `zoom`. Users may override every `player` default under Player appearance. The portrait layout uses the track's artwork, `colors.coverAccent` for the fallback and highlight, and `fonts.display` for the lyrics.
 
 ## 更新、安全与回滚 / Updates, security and rollback
 
