@@ -44,6 +44,38 @@ class _UpdatingPlugins extends Plugins {
 
 void main() {
   test(
+    'player layout and lyric motion are optional validated skin defaults',
+    () async {
+      final old = Skin({});
+      await old.load();
+      expect(old.playerLayout, PlayerLayout.vinyl);
+      expect(old.lyricMotion, LyricMotion.bounce);
+      final example = Skin(
+        object(
+          jsonDecode(
+            await File('examples/plugins/demo-skin/skin.json').readAsString(),
+          ),
+        ),
+      );
+      await example.load();
+      expect(example.playerLayout, PlayerLayout.portraitLyrics);
+      expect(example.lyricMotion, LyricMotion.bounce);
+      for (final (player, path) in [
+        (true, 'skin.player'),
+        ({'layout': 'unknown'}, 'skin.player.layout'),
+        ({'lyricMotion': 10}, 'skin.player.lyricMotion'),
+      ]) {
+        await expectLater(
+          Skin({'player': player}).load(),
+          throwsA(
+            isA<FormatException>().having((e) => e.message, 'field', path),
+          ),
+        );
+      }
+    },
+  );
+
+  test(
     'background preparation limits decoded dimensions and caches portrait art',
     () async {
       final dir = await Directory.systemTemp.createTemp('omni-capped-art-');
@@ -132,32 +164,37 @@ void main() {
     app.plugins = Plugins(db, root.path, app.changed, (_) {}, app.log);
     addTearDown(db.close);
     addTearDown(app.plugins.close);
-    Bundle skin(String version, String text) => Bundle('same-source', {
-      'plugin.json': utf8.encode(
-        jsonEncode({
-          'name': 'Test',
-          'id': 'test.skin',
-          'version': version,
-          'skin': 'skin.json',
-        }),
-      ),
-      'skin.json': utf8.encode(
-        jsonEncode({
-          'base': 'dark',
-          'colors': {'primary': '#112233', 'text': text},
-        }),
-      ),
-    });
-    await app.plugins.install(skin('1.0.0', '#eeeeee'));
+    Bundle skin(String version, String text, String motion) =>
+        Bundle('same-source', {
+          'plugin.json': utf8.encode(
+            jsonEncode({
+              'name': 'Test',
+              'id': 'test.skin',
+              'version': version,
+              'skin': 'skin.json',
+            }),
+          ),
+          'skin.json': utf8.encode(
+            jsonEncode({
+              'base': 'dark',
+              'colors': {'primary': '#112233', 'text': text},
+              'player': {'layout': 'portraitLyrics', 'lyricMotion': motion},
+            }),
+          ),
+        });
+    await app.plugins.install(skin('1.0.0', '#eeeeee', 'bounce'));
     await app.applySkin('test.skin');
+    expect(app.skin.playerLayout, PlayerLayout.portraitLyrics);
+    expect(app.skin.lyricMotion, LyricMotion.bounce);
     final previous = app.plugins.installed['test.skin']!;
     app.settings['style'] = {
       'base': 'dark',
       'colors': {'primary': '#abcdef', 'text': '#eeeeee'},
     };
     await db.put('app', 'settings', app.settings);
-    await app.plugins.install(skin('2.0.0', '#dddddd'));
+    await app.plugins.install(skin('2.0.0', '#dddddd', 'shake'));
     await app.refreshUpdatedSkin('test.skin', previous);
+    expect(app.skin.lyricMotion, LyricMotion.shake);
     expect(app.skin.data['colors']['primary'], '#abcdef');
     expect(app.skin.data['colors']['text'], '#dddddd');
     expect(app.settings['style'], {

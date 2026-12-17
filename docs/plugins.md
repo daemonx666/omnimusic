@@ -52,6 +52,23 @@ skin.json 从 light 或 dark 继承。颜色格式为 #RRGGBB 或 #AARRGGBB，�
 
 Inherit from light or dark, use relative asset paths, SVG play/pause icons and TTF/OTF fonts up to 10 MiB each. Export the edited skin from the palette page.
 
+`player` 可以声明播放页外观。下面是一份完整的竖屏歌词皮肤配置：
+
+```json
+{
+  "base": "dark",
+  "colors": { "coverAccent": "#F0C27A" },
+  "player": { "layout": "portraitLyrics", "lyricMotion": "bounce" }
+}
+```
+
+- `layout` 支持 `vinyl`（经典黑胶）和 `portraitLyrics`（竖屏歌词），默认 `vinyl`。
+- `lyricMotion` 支持 `still`（静态）、`bounce`（轻弹）、`shake`（微抖），默认 `bounce`，应用于竖屏歌词。开启系统的减少动态效果时会静态显示。
+- 竖屏歌词使用当前曲目的封面作为背景。`colors.coverAccent` 用于无封面时的渐变及高亮，`fonts.display` 用于歌词大字。
+- 通过现有的皮肤插件流程安装并应用。播放页的「播放外观」可分别覆盖布局与动效，也可以设回「跟随皮肤」。布局和动效字段都是可选项，旧皮肤可以继续使用。
+
+Set `player.layout` to `vinyl` or `portraitLyrics`, and `player.lyricMotion` to `still`, `bounce`, or `shake`. Users may override both defaults under Player appearance. The portrait layout uses the track's artwork, `colors.coverAccent` for the fallback and highlight, and `fonts.display` for the lyrics.
+
 ## 更新、安全与回滚 / Updates, security and rollback
 
 插件预览展示完整包的 SHA-256 摘要；摘要只能识别内容，不能证明作者身份。支持可选的 RSA PKCS#1 v1.5 / SHA-256 签名：清单的 `signature` 包含 `algorithm: "rsa-sha256"`、十六进制 RSA 公钥 `n` 和 `e`、以及 Base64 签名 `value`。签名输入为 UTF-8 JSON，根对象包含 `manifest`（去掉 `signature` 的完整清单）和 `files`（除 plugin.json 外，每个文件的路径到小写 SHA-256 的映射）；所有对象的键递归按字符串排序，数组保持原顺序，JSON 无空格。验证失败的包拒绝安装。首次有效签名只证明内容与所附公钥匹配，不能证明公钥属于声称的作者，应通过独立渠道核对预览里的公钥指纹。同来源更新固定该公钥，缺签或换签会被拒绝；未签名插件仍可手动安装，更新必须人工确认；只有沿用原公钥的有效签名包才可能自动更新。

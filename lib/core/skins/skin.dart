@@ -12,6 +12,23 @@ import '../../ui/theme/omni_colors.dart';
 import '../db/store.dart';
 import '../plugins/package.dart';
 
+enum PlayerLayout {
+  vinyl,
+  portraitLyrics;
+
+  static final _byName = values.asNameMap();
+  static PlayerLayout? parse(Object? value) => _byName[value];
+}
+
+enum LyricMotion {
+  still,
+  bounce,
+  shake;
+
+  static final _byName = values.asNameMap();
+  static LyricMotion? parse(Object? value) => _byName[value];
+}
+
 class Skin {
   final Json data;
   final String? root;
@@ -28,6 +45,11 @@ class Skin {
   };
   double get dim =>
       ((data['background']?['dim'] as num?)?.toDouble() ?? 0.35).clamp(0, 1);
+  PlayerLayout get playerLayout =>
+      PlayerLayout.parse(data['player']?['layout']) ?? PlayerLayout.vinyl;
+  LyricMotion get lyricMotion =>
+      LyricMotion.parse(data['player']?['lyricMotion']) ?? LyricMotion.bounce;
+
   OmniColors palette(Brightness b) {
     final base = b == Brightness.dark ? OmniColors.dark : OmniColors.light;
     Color? parse(String k) {
@@ -81,10 +103,26 @@ class Skin {
         !{'compact', 'standard', 'wide'}.contains(data['density'])) {
       throw const FormatException('skin.density');
     }
-    for (final key in ['colors', 'shape', 'fonts', 'icons', 'background']) {
+    for (final key in [
+      'colors',
+      'shape',
+      'fonts',
+      'icons',
+      'background',
+      'player',
+    ]) {
       if (data[key] != null && data[key] is! Map) {
         throw FormatException('skin.$key');
       }
+    }
+    final player = data['player'] as Map?;
+    if (player?['layout'] != null &&
+        PlayerLayout.parse(player!['layout']) == null) {
+      throw const FormatException('skin.player.layout');
+    }
+    if (player?['lyricMotion'] != null &&
+        LyricMotion.parse(player!['lyricMotion']) == null) {
+      throw const FormatException('skin.player.lyricMotion');
     }
     if (data['shape']?['radius'] != null && data['shape']['radius'] is! num) {
       throw const FormatException('skin.shape.radius');

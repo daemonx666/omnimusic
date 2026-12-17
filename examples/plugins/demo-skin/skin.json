@@ -14,5 +14,6 @@
     "coverAccent": "#F0C27A"
   },
   "shape": { "radius": 6 },
-  "density": "compact"
+  "density": "compact",
+  "player": { "layout": "portraitLyrics", "lyricMotion": "bounce" }
 }

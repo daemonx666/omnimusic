@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:omnimusic/core/db/store.dart';
@@ -9,6 +10,7 @@ import 'package:omnimusic/core/library/lyrics.dart';
 import 'package:omnimusic/core/player/deck.dart';
 import 'package:omnimusic/core/plugins/plugins.dart';
 import 'package:omnimusic/core/servers/personal.dart';
+import 'package:omnimusic/core/skins/skin.dart';
 import 'package:omnimusic/core/sync/journal.dart';
 import 'package:omnimusic/core/transfer/lan.dart';
 import 'package:omnimusic/main.dart';
@@ -219,7 +221,176 @@ void main() {
         await tap(find.textContaining('歌词偏移'));
         expect(find.text('提前 0.1 秒'), findsOneWidget);
         await tap(find.text('取消'));
-        await tap(find.byTooltip('收起'));
+        await tap(find.byTooltip('播放外观'));
+        await tap(find.text('竖屏歌词'));
+        expect(find.text('歌词动效'), findsOneWidget);
+        await tap(find.text('静态'));
+        await tester.tapAt(const Offset(12, 12));
+        await tester.pumpAndSettle();
+        expect(label, findsNothing);
+        expect(find.text('一行歌词'), findsOneWidget);
+        expect(find.text('Another line'), findsOneWidget);
+
+        // Light lyrics sit on a dark backdrop even when the skin is light.
+        void expectReadableControls(Brightness icons) {
+          final key = find.byWidgetPredicate(
+            (w) =>
+                w is Icon && w.icon == Icons.play_arrow_rounded && w.size! > 36,
+          );
+          final glyph =
+              (tester.widget<Icon>(key).color ??
+                      IconTheme.of(tester.element(key)).color)!
+                  .computeLuminance();
+          final fill = Theme.of(tester.element(key)).colorScheme.primary
+              .computeLuminance();
+          final contrast = glyph > fill
+              ? (glyph + .05) / (fill + .05)
+              : (fill + .05) / (glyph + .05);
+          expect(contrast, greaterThan(3));
+          expect(SystemChrome.latestStyle?.statusBarIconBrightness, icons);
+        }
+
+        expectReadableControls(Brightness.light);
+
+        final song = app.deck.current;
+        app.lyrics = const [
+          Lyric(0, '逐词高亮', '', [
+            {'text': '逐词', 'start': 0},
+            {'text': '高亮', 'start': 1000},
+          ]),
+          Lyric(2000, '下一行歌词'),
+          Lyric(3000, '再下一行歌词'),
+          Lyric(4000, '最后一行歌词'),
+        ];
+        app.lyricOffset = 100;
+        app.deck.position.value = const Duration(milliseconds: 1000);
+        app.changed();
+        await tester.pump();
+        List<Color?> wordColors() =>
+            ((tester.widget<Text>(find.text('逐词高亮')).textSpan! as TextSpan)
+                    .children!)
+                .cast<TextSpan>()
+                .map((word) => word.style!.color)
+                .toList();
+        final partial = wordColors();
+        expect(partial.first, isNot(partial.last));
+        app.deck.position.value = const Duration(milliseconds: 1100);
+        await tester.pump();
+        expect(wordColors(), [partial.first, partial.first]);
+
+        await tap(find.byTooltip('播放外观'));
+        await tap(find.text('轻弹'));
+        await tester.tapAt(const Offset(12, 12));
+        await tester.pumpAndSettle();
+        display.moving = true;
+        app.changed();
+        await tester.pump();
+        app.deck.position.value = const Duration(milliseconds: 2100);
+        await tester.pump();
+        final bounces = find.text('下一行歌词');
+        final bounceStart = tester.getCenter(bounces);
+        await tester.pumpAndSettle();
+        expect(tester.getCenter(bounces).dy, lessThan(bounceStart.dy));
+
+        await tap(find.byTooltip('播放外观'));
+        await tap(find.text('微抖'));
+        await tester.tapAt(const Offset(12, 12));
+        await tester.pumpAndSettle();
+        app.deck.position.value = const Duration(milliseconds: 3100);
+        await tester.pump();
+        final shakes = find.text('再下一行歌词');
+        final shakeStart = tester.getCenter(shakes);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(tester.getCenter(shakes).dx, isNot(shakeStart.dx));
+        display.moving = false;
+        app.changed();
+        await tester.pump();
+        expect(tester.getCenter(shakes).dx, shakeStart.dx);
+        dispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(disableAnimations: true);
+        display.moving = true;
+        app.changed();
+        await tester.pump();
+        app.deck.position.value = const Duration(milliseconds: 4100);
+        await tester.pump();
+        final reducedLyric = find.text('最后一行歌词');
+        final reducedCenter = tester.getCenter(reducedLyric);
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(tester.getCenter(reducedLyric), reducedCenter);
+        dispatcher.clearAccessibilityFeaturesTestValue();
+        display.moving = false;
+        app.changed();
+        await tester.pump();
+
+        // A long line scrolls. The following line must start from its top.
+        final regular = app.lyrics;
+        final first = '很长的歌词' * 60, second = '另一句长歌词' * 60;
+        app.lyrics = [Lyric(0, first), Lyric(5000, second)];
+        app.changed();
+        await tester.pump();
+        ScrollPosition lyricScroll(String text) =>
+            Scrollable.of(tester.element(find.text(text))).position;
+        expect(lyricScroll(first).maxScrollExtent, greaterThan(0));
+        await tester.drag(
+          find.ancestor(
+            of: find.text(first),
+            matching: find.byType(SingleChildScrollView),
+          ),
+          const Offset(0, -120),
+        );
+        await tester.pumpAndSettle();
+        expect(lyricScroll(first).pixels, greaterThan(0));
+        expect(find.byTooltip('播放外观'), findsOneWidget);
+        app.deck.position.value = const Duration(milliseconds: 5100);
+        await tester.pump();
+        expect(lyricScroll(second).pixels, 0);
+        expect(tester.takeException(), isNull);
+        app.lyrics = regular;
+        app.deck.position.value = const Duration(milliseconds: 4100);
+        app.changed();
+        await tester.pump();
+
+        final stored = await tester.runAsync(
+          () => app.db.read('app', 'settings'),
+        );
+        expect(stored?['playerLayout'], 'portraitLyrics');
+        expect(stored?['lyricMotion'], 'shake');
+        app.skin = Skin({
+          'player': {'layout': 'portraitLyrics', 'lyricMotion': 'still'},
+        });
+        app.changed();
+        await tap(find.byTooltip('播放外观'));
+        await tap(find.text('经典黑胶'));
+        await tester.tapAt(const Offset(12, 12));
+        await tester.pumpAndSettle();
+        expect(label, findsOneWidget);
+        expectReadableControls(Brightness.dark);
+        await tap(find.byTooltip('播放外观'));
+        await tap(find.text('跟随皮肤'));
+        await tester.tapAt(const Offset(12, 12));
+        await tester.pumpAndSettle();
+        expect(label, findsNothing);
+        expect(reducedLyric, findsOneWidget);
+        expect(app.deck.current, same(song));
+        expect(app.deck.position.value, const Duration(milliseconds: 4100));
+        if (mobile) {
+          // Most of this layout is empty space, which must accept the swipe.
+          final top = tester.getBottomLeft(find.byTooltip('收起')).dy;
+          await tester.flingFrom(
+            Offset(size.width * .2, top + 24),
+            const Offset(0, 220),
+            1200,
+          );
+          await tester.pumpAndSettle();
+        } else {
+          await tap(find.byTooltip('收起'));
+        }
+        expect(find.byTooltip('收起'), findsNothing);
+        expect(
+          SystemChrome.latestStyle?.statusBarIconBrightness,
+          Brightness.dark,
+        );
         await tap(find.text('曲库'));
         await tap(
           mobile

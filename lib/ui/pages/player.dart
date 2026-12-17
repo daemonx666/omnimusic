@@ -46,7 +46,7 @@ extension _Player on _Shell {
     }
   }
 
-  Widget playKey({double size = 40}) {
+  Widget playKey({double size = 40, OmniColors? colors}) {
     final file = a.skin.icons[d.playing ? 'pause' : 'play'];
     return SizedBox.square(
       dimension: size,
@@ -58,13 +58,15 @@ extension _Player on _Shell {
             ? Icon(
                 d.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
                 size: size * .7,
+                // The app icon theme would otherwise replace the filled color.
+                color: d.current == null ? null : (colors ?? c).onPrimary,
               )
             : SvgPicture.file(File(file), width: size * .6),
       ),
     );
   }
 
-  Widget controls({bool large = false}) => Row(
+  Widget controls({bool large = false, OmniColors? colors}) => Row(
     mainAxisSize: MainAxisSize.min,
     mainAxisAlignment: MainAxisAlignment.center,
     children: [
@@ -82,7 +84,9 @@ extension _Player on _Shell {
           t('单曲循环', 'Repeat one'),
           t('随机', 'Shuffle'),
         ][d.mode.index],
-        color: d.mode == Mode.normal ? c.textSecondary : c.primary,
+        color: d.mode == Mode.normal
+            ? (colors ?? c).textSecondary
+            : (colors ?? c).primary,
       ),
       icon(
         Icons.skip_previous_rounded,
@@ -90,7 +94,7 @@ extension _Player on _Shell {
         t('上一首', 'Previous'),
         size: large ? 36 : 25,
       ),
-      playKey(size: large ? 58 : 36),
+      playKey(size: large ? 58 : 36, colors: colors),
       icon(
         Icons.skip_next_rounded,
         d.skipToNext,
@@ -100,14 +104,17 @@ extension _Player on _Shell {
       icon(Icons.queue_music_rounded, queue, t('播放队列', 'Queue')),
     ],
   );
-  Widget timeline() => ListenableBuilder(
+  Widget timeline({
+    OmniColors? colors,
+    ValueChanged<bool>? onScrub,
+  }) => ListenableBuilder(
     listenable: Listenable.merge([d.position, d.length]),
     builder: (_, _) {
       final end = d.length.value.inMilliseconds,
           ms = d.position.value.inMilliseconds;
       return Row(
         children: [
-          text(timeLabel(ms), size: 11, color: c.textSecondary),
+          text(timeLabel(ms), size: 11, color: (colors ?? c).textSecondary),
           Expanded(
             child: SizedBox(
               height: 20,
@@ -124,17 +131,26 @@ extension _Player on _Shell {
                 child: Slider(
                   value: ms.clamp(0, math.max(0, end)).toDouble(),
                   max: math.max(end, 1).toDouble(),
+                  activeColor: colors?.primary,
+                  inactiveColor: colors?.text.withValues(alpha: .28),
+                  onChangeStart: onScrub == null ? null : (_) => onScrub(true),
                   onChanged: end == 0
                       ? null
                       : (v) => d.position.value = Duration(
                           milliseconds: v.round(),
                         ),
-                  onChangeEnd: (v) => d.seek(Duration(milliseconds: v.round())),
+                  onChangeEnd: (v) async {
+                    try {
+                      await d.seek(Duration(milliseconds: v.round()));
+                    } finally {
+                      onScrub?.call(false);
+                    }
+                  },
                 ),
               ),
             ),
           ),
-          text(timeLabel(end), size: 11, color: c.textSecondary),
+          text(timeLabel(end), size: 11, color: (colors ?? c).textSecondary),
         ],
       );
     },
@@ -311,11 +327,271 @@ extension _Player on _Shell {
     );
   }
 
+  PlayerLayout get _playerLayout =>
+      PlayerLayout.parse(a.settings['playerLayout']) ?? a.skin.playerLayout;
+
+  LyricMotion get _lyricMotion =>
+      LyricMotion.parse(a.settings['lyricMotion']) ?? a.skin.lyricMotion;
+
+  void _playerAppearance(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: ListenableBuilder(
+          listenable: a,
+          builder: (_, _) => SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  t('播放外观', 'Player appearance'),
+                  style: Theme.of(ctx).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 6),
+                _appearanceChoices('playerLayout', {
+                  null: t('跟随皮肤', 'Use skin'),
+                  PlayerLayout.vinyl.name: t('经典黑胶', 'Classic vinyl'),
+                  PlayerLayout.portraitLyrics.name: t(
+                    '竖屏歌词',
+                    'Portrait lyrics',
+                  ),
+                }, PlayerLayout.parse(a.settings['playerLayout'])?.name),
+                if (_playerLayout == PlayerLayout.portraitLyrics) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    t('歌词动效', 'Lyric motion'),
+                    style: Theme.of(ctx).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 6),
+                  _appearanceChoices('lyricMotion', {
+                    null: t('跟随皮肤', 'Use skin'),
+                    LyricMotion.still.name: t('静态', 'Still'),
+                    LyricMotion.bounce.name: t('轻弹', 'Bounce'),
+                    LyricMotion.shake.name: t('微抖', 'Shake'),
+                  }, LyricMotion.parse(a.settings['lyricMotion'])?.name),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _appearanceChoices(
+    String key,
+    Map<String?, String> choices,
+    String? selected,
+  ) => Wrap(
+    spacing: 8,
+    children: [
+      for (final choice in choices.entries)
+        ChoiceChip(
+          label: Text(choice.value),
+          selected: selected == choice.key,
+          onSelected: (choose) {
+            if (choose) guard(() => a.set(key, choice.key));
+          },
+        ),
+    ],
+  );
+
+  Widget _vinylBackdrop(Song song) {
+    final path = song.cover;
+    if (path == null) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [c.primarySoft, c.background],
+          ),
+        ),
+      );
+    }
+    return ImageFiltered(
+      imageFilter: ui.ImageFilter.blur(sigmaX: 45, sigmaY: 45),
+      child: Image.file(
+        File(path),
+        fit: BoxFit.cover,
+        opacity: const AlwaysStoppedAnimation(.25),
+        cacheWidth: 320,
+        errorBuilder: (_, _, _) => ColoredBox(color: c.primarySoft),
+      ),
+    );
+  }
+
+  Widget _vinylContent(Song song) {
+    final disc = LayoutBuilder(
+      builder: (_, bounds) => Center(
+        child: _Vinyl(
+          playing: d.playing,
+          side: math.min(430, bounds.biggest.shortestSide * .9),
+          art: (size) => cover(song, size),
+        ),
+      ),
+    );
+    final lines = _Lyrics(a, t('暂无歌词', 'No lyrics available'));
+    return mobile
+        ? PageView(children: [disc, lines])
+        : Row(
+            children: [
+              Expanded(child: disc),
+              Expanded(child: lines),
+            ],
+          );
+  }
+
+  Widget _nowPlayingPage(
+    BuildContext context,
+    Song song, {
+    required bool scrubbing,
+    required ValueChanged<bool> onScrub,
+  }) {
+    final portrait = _playerLayout == PlayerLayout.portraitLyrics;
+    final colors = portrait ? PortraitPalette.colors(c) : c;
+    final appearance = icon(
+      Icons.palette_outlined,
+      () => _playerAppearance(context),
+      t('播放外观', 'Player appearance'),
+    );
+    final page = Scaffold(
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (portrait)
+            _PortraitBackdrop(path: song.cover, tint: c.coverAccent)
+          else
+            _vinylBackdrop(song),
+          SafeArea(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onVerticalDragEnd: (e) {
+                if ((e.primaryVelocity ?? 0) > 340) Navigator.pop(context);
+              },
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: mobile ? 20 : 44,
+                  vertical: 14,
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        icon(
+                          Icons.keyboard_arrow_down,
+                          () => Navigator.pop(context),
+                          t('收起', 'Close'),
+                          size: 30,
+                        ),
+                        Expanded(
+                          child: Column(
+                            children: [
+                              text(
+                                song.title,
+                                bold: true,
+                                size: 18,
+                                color: colors.text,
+                              ),
+                              text(song.artist, color: colors.textSecondary),
+                            ],
+                          ),
+                        ),
+                        heart(song, colors: colors),
+                        if (!mobile) appearance,
+                        icon(
+                          d.stopAfterTrack || d.sleepUntil != null
+                              ? Icons.bedtime
+                              : Icons.tune_rounded,
+                          () => playbackOptions(song),
+                          t('播放与歌词', 'Playback and lyrics'),
+                        ),
+                        icon(
+                          Icons.more_horiz,
+                          () => menu(song),
+                          t('更多', 'More'),
+                        ),
+                      ],
+                    ),
+                    Expanded(
+                      child: portrait
+                          ? _PortraitLyrics(
+                              key: ValueKey(song.key),
+                              app: a,
+                              motion: !scrubbing && d.playing
+                                  ? _lyricMotion
+                                  : LyricMotion.still,
+                              colors: colors,
+                              empty: t('暂无歌词', 'No lyrics available'),
+                            )
+                          : _vinylContent(song),
+                    ),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 650),
+                      child: timeline(
+                        colors: portrait ? colors : null,
+                        onScrub: onScrub,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    controls(large: true, colors: colors),
+                    if (mobile)
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          if (a.downloads.downloadable(song))
+                            icon(
+                              Icons.download_outlined,
+                              () => guard(() => a.downloads.add(song)),
+                              nav[5].$2,
+                            ),
+                          appearance,
+                          if (song.path != null)
+                            icon(
+                              Icons.devices,
+                              () => guard(() => sendFiles([song])),
+                              nav[6].$2,
+                            ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!portrait) return page;
+    final theme = Theme.of(context);
+    return Theme(
+      data: theme.copyWith(
+        iconTheme: theme.iconTheme.copyWith(color: colors.textSecondary),
+        colorScheme: theme.colorScheme.copyWith(
+          primary: colors.primary,
+          onPrimary: colors.onPrimary,
+          onSurface: colors.text,
+          onSurfaceVariant: colors.textSecondary,
+        ),
+      ),
+      child: AnnotatedRegion(value: PortraitPalette.statusBar, child: page),
+    );
+  }
+
   void nowPlaying() {
+    var pendingScrubs = 0;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 340);
     Navigator.push(
       context,
       PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 340),
+        transitionDuration: duration,
         transitionsBuilder: (_, animation, _, child) => SlideTransition(
           position: animation.drive(
             Tween(
@@ -325,137 +601,27 @@ extension _Player on _Shell {
           ),
           child: child,
         ),
-        pageBuilder: (ctx, _, _) => ListenableBuilder(
-          listenable: a,
-          builder: (_, _) {
-            final s = d.current;
-            if (s == null) return Scaffold(appBar: AppBar());
-            final disc = LayoutBuilder(
-              builder: (_, bounds) => Center(
-                child: _Vinyl(
-                  playing: d.playing,
-                  side: math.min(
-                    430,
-                    math.min(bounds.maxWidth * .9, bounds.maxHeight * .9),
-                  ),
-                  art: (size) => cover(s, size),
-                ),
-              ),
-            );
-            final lines = _Lyrics(a, t('暂无歌词', 'No lyrics available'));
-            return Scaffold(
-              body: Stack(
-                fit: StackFit.expand,
-                children: [
-                  if (s.cover != null)
-                    ImageFiltered(
-                      imageFilter: ui.ImageFilter.blur(sigmaX: 45, sigmaY: 45),
-                      child: Image.file(
-                        File(s.cover!),
-                        fit: BoxFit.cover,
-                        opacity: const AlwaysStoppedAnimation(.25),
-                        cacheWidth: 320,
-                        errorBuilder: (_, _, _) =>
-                            ColoredBox(color: c.primarySoft),
-                      ),
-                    )
-                  else
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [c.primarySoft, c.background],
-                        ),
-                      ),
-                    ),
-                  SafeArea(
-                    child: GestureDetector(
-                      onVerticalDragEnd: (e) {
-                        if ((e.primaryVelocity ?? 0) > 340) Navigator.pop(ctx);
-                      },
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: mobile ? 20 : 44,
-                          vertical: 14,
-                        ),
-                        child: Column(
-                          children: [
-                            Row(
-                              children: [
-                                icon(
-                                  Icons.keyboard_arrow_down,
-                                  () => Navigator.pop(ctx),
-                                  t('收起', 'Close'),
-                                  size: 30,
-                                ),
-                                Expanded(
-                                  child: Column(
-                                    children: [
-                                      text(s.title, bold: true, size: 18),
-                                      text(s.artist, color: c.textSecondary),
-                                    ],
-                                  ),
-                                ),
-                                heart(s),
-                                icon(
-                                  d.stopAfterTrack || d.sleepUntil != null
-                                      ? Icons.bedtime
-                                      : Icons.tune_rounded,
-                                  () => playbackOptions(s),
-                                  t('播放与歌词', 'Playback and lyrics'),
-                                ),
-                                icon(
-                                  Icons.more_horiz,
-                                  () => menu(s),
-                                  t('更多', 'More'),
-                                ),
-                              ],
-                            ),
-                            Expanded(
-                              child: mobile
-                                  ? PageView(children: [disc, lines])
-                                  : Row(
-                                      children: [
-                                        Expanded(child: disc),
-                                        Expanded(child: lines),
-                                      ],
-                                    ),
-                            ),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 650),
-                              child: timeline(),
-                            ),
-                            const SizedBox(height: 10),
-                            controls(large: true),
-                            if (mobile)
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceEvenly,
-                                children: [
-                                  if (a.downloads.downloadable(s))
-                                    icon(
-                                      Icons.download_outlined,
-                                      () => guard(() => a.downloads.add(s)),
-                                      nav[5].$2,
-                                    ),
-                                  if (s.path != null)
-                                    icon(
-                                      Icons.devices,
-                                      () => guard(() => sendFiles([s])),
-                                      nav[6].$2,
-                                    ),
-                                ],
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
+        pageBuilder: (_, _, _) => StatefulBuilder(
+          builder: (ctx, setState) => ListenableBuilder(
+            listenable: a,
+            builder: (_, _) {
+              final song = d.current;
+              if (song == null) return Scaffold(appBar: AppBar());
+              return _nowPlayingPage(
+                ctx,
+                song,
+                scrubbing: pendingScrubs > 0,
+                onScrub: (value) {
+                  final count = value
+                      ? pendingScrubs + 1
+                      : math.max(0, pendingScrubs - 1);
+                  if (ctx.mounted && count != pendingScrubs) {
+                    setState(() => pendingScrubs = count);
+                  }
+                },
+              );
+            },
+          ),
         ),
       ),
     );

@@ -1,6 +1,19 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/skins/skin.dart';
+
+/// Status bar icons that stay readable on [background]. The navigation bar is
+/// left to the system, which draws its own contrast scrim.
+SystemUiOverlayStyle statusBarOn(Color background) {
+  final brightness = ThemeData.estimateBrightnessForColor(background);
+  return SystemUiOverlayStyle(
+    statusBarBrightness: brightness,
+    statusBarIconBrightness: brightness == Brightness.dark
+        ? Brightness.light
+        : Brightness.dark,
+  );
+}
 
 ThemeData buildTheme(Skin skin, Brightness brightness) {
   final c = skin.palette(brightness);

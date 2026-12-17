@@ -783,14 +783,14 @@ extension _Library on _Shell {
         }
         chosen.clear();
       });
-  Widget heart(Song s) {
+  Widget heart(Song s, {OmniColors? colors}) {
     if (s.key.startsWith('lan:')) return const SizedBox.shrink();
     final liked = a.journal.likes.contains(s.key);
     return icon(
       liked ? Icons.favorite : Icons.favorite_border,
       () => a.like(s),
       nav[3].$2,
-      color: liked ? c.primary : c.textSecondary,
+      color: liked ? (colors ?? c).primary : (colors ?? c).textSecondary,
       size: 18,
     );
   }

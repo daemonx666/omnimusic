@@ -1,9 +1,11 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'core/skins/skin.dart';
 import 'ui/shell.dart';
 import 'ui/theme/app_theme.dart';
+import 'ui/theme/omni_colors.dart';
 import 'workspace.dart';
 
 Future<void> main() async {
@@ -62,6 +64,10 @@ class OmniMusicApp extends StatelessWidget {
             'dark' => ThemeMode.dark,
             _ => ThemeMode.system,
           },
+          builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+            value: statusBarOn(context.omni.background),
+            child: child!,
+          ),
           home: ListenableBuilder(
             listenable: app,
             builder: (_, _) => Shell(app: app),
