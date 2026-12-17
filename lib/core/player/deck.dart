@@ -215,20 +215,48 @@ class Deck extends BaseAudioHandler {
       index < 0 || index >= tracks.length ? null : tracks[index];
   bool get playing => loaded && player.state.playing;
   final _listeners = <StreamSubscription<dynamic>>[];
+  Future<void> reloadHistory() async {
+    final latest = await db.rows(
+      'SELECT track FROM history ORDER BY played DESC LIMIT 100',
+    );
+    final plays = await db.rows('SELECT track,plays FROM history');
+    final levels = await db.records('gain');
+    recent
+      ..clear()
+      ..addAll(latest.map((e) => e['track'] as String));
+    counts
+      ..clear()
+      ..addAll({for (final row in plays) row['track']: row['plays']});
+    gains
+      ..clear()
+      ..addAll({
+        for (final e in levels.entries)
+          e.key: ((e.value['db'] as num?) ?? 0).clamp(-18, 6).toDouble(),
+      });
+    playRevision++;
+  }
+
+  /// Shows edited titles without touching playback or the queue order.
+  void refreshDetails(Map<String, Song> songs) {
+    var changed = false;
+    for (int i = 0; i < tracks.length; i++) {
+      final next = songs[tracks[i].key];
+      if (next == null || next.path != tracks[i].path) continue;
+      if (!identical(next, tracks[i])) {
+        tracks[i] = next;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    _publishQueue();
+    _publish();
+    events.value++;
+  }
+
   Future<void> init(Map<String, Song> songs) async {
     session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
-    recent.addAll(
-      (await db.rows(
-        'SELECT track FROM history ORDER BY played DESC LIMIT 100',
-      )).map((e) => e['track'] as String),
-    );
-    for (final row in await db.rows('SELECT track,plays FROM history')) {
-      counts[row['track']] = row['plays'];
-    }
-    for (final e in (await db.records('gain')).entries) {
-      gains[e.key] = ((e.value['db'] as num?) ?? 0).clamp(-18, 6).toDouble();
-    }
+    await reloadHistory();
     final state = await db.read('app', 'playback');
     volume = (state['volume'] as num?)?.toDouble() ?? 85;
     mode = Mode.values[state['mode'] ?? 0];

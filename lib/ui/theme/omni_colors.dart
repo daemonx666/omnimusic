@@ -151,3 +151,7 @@ extension OmniColorsContext on BuildContext {
   /// 当前皮肤的语义颜色。
   OmniColors get omni => Theme.of(this).extension<OmniColors>()!;
 }
+
+/// Reads a validated `#RRGGBB` value.
+Color hexColor(String hex) =>
+    Color(int.parse('ff${hex.substring(1)}', radix: 16));

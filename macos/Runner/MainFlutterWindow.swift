@@ -30,7 +30,16 @@ class MainFlutterWindow: NSWindow {
     }
   }
 
-  deinit { accesses.values.forEach { $0.stopAccessingSecurityScopedResource() } }
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+    accesses.values.forEach { $0.stopAccessingSecurityScopedResource() }
+  }
+  private static let miniMinimum = NSSize(width: 300, height: 180)
+  private static let fullMinimum = NSSize(width: 800, height: 540)
+  private var channel: FlutterMethodChannel?
+  private var fullFrame: NSRect?
+  private var isMini = false
+  private var miniReport: DispatchWorkItem?
   private var lyricsPanel: NSPanel?
   private var lyricsText: NSTextField?
   private var lyricsTranslation: NSTextField?
@@ -39,11 +48,15 @@ class MainFlutterWindow: NSWindow {
     let frame = self.frame
     contentViewController = controller
     setFrame(frame, display: true)
-    minSize = NSSize(width: 800, height: 540)
+    minSize = Self.fullMinimum
     titleVisibility = .hidden
     titlebarAppearsTransparent = true
     RegisterGeneratedPlugins(registry: controller)
     let channel = FlutterMethodChannel(name: "omni/platform", binaryMessenger: controller.engine.binaryMessenger)
+    self.channel = channel
+    for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(miniFrameChanged), name: name, object: self)
+    }
     channel.setMethodCallHandler { [weak self] call, result in
       if call.method == "pickDirectory" {
         guard let self = self else { result(FlutterError(code: "folder", message: "Window unavailable", details: nil)); return }
@@ -60,6 +73,17 @@ class MainFlutterWindow: NSWindow {
           do { result(try self.remember(url)) }
           catch { result(FlutterError(code: "folder", message: error.localizedDescription, details: nil)) }
         }
+        return
+      }
+      if call.method == "miniWindow" {
+        guard let args = call.arguments as? [String: Any], let self = self else {
+          result(FlutterError(code: "arguments", message: "Invalid window", details: nil)); return
+        }
+        guard !self.styleMask.contains(.fullScreen) else {
+          result(FlutterError(code: "fullscreen", message: "Leave full screen first", details: nil)); return
+        }
+        self.setMini(args)
+        result(nil)
         return
       }
       if call.method == "desktopLyrics" {
@@ -101,6 +125,63 @@ class MainFlutterWindow: NSWindow {
       } catch { result(FlutterError(code: "folder", message: error.localizedDescription, details: nil)) }
     }
     super.awakeFromNib()
+  }
+
+  /// Frames use AppKit screen points with the origin at the lower left.
+  private func setMini(_ args: [String: Any]) {
+    let wanted = args["mini"] as? Bool == true
+    level = wanted && args["onTop"] as? Bool == true ? .floating : .normal
+    if wanted {
+      if !isMini { fullFrame = frame }
+      minSize = Self.miniMinimum
+      var target = NSRect(x: frame.maxX - 360, y: frame.maxY - 190, width: 360, height: 190)
+      if let saved = args["frame"] as? [Double], saved.count == 4, saved.allSatisfy({ $0.isFinite }) {
+        target = NSRect(x: saved[0], y: saved[1], width: saved[2], height: saved[3])
+      }
+      if let height = args["height"] as? Double, height.isFinite {
+        // Grow downwards so the title bar stays in place.
+        let next = max(Self.miniMinimum.height, CGFloat(height))
+        target = NSRect(x: frame.minX, y: frame.maxY - next, width: frame.width, height: next)
+      }
+      isMini = true
+      setFrame(visible(target, minimum: Self.miniMinimum), display: true, animate: false)
+    } else if isMini {
+      isMini = false
+      miniReport?.cancel()
+      minSize = Self.fullMinimum
+      setFrame(visible(fullFrame ?? frame, minimum: Self.fullMinimum), display: true, animate: false)
+      fullFrame = nil
+    }
+    makeKeyAndOrderFront(nil)
+  }
+
+  /// Brings a frame back when its display was disconnected or rearranged.
+  private func visible(_ rect: NSRect, minimum: NSSize) -> NSRect {
+    var result = rect
+    result.size.width = max(minimum.width, rect.width)
+    result.size.height = max(minimum.height, rect.height)
+    let home = NSScreen.screens.max {
+      let a = $0.visibleFrame.intersection(result), b = $1.visibleFrame.intersection(result)
+      return a.width * a.height < b.width * b.height
+    }
+    guard let area = (home ?? NSScreen.main)?.visibleFrame else { return result }
+    result.size.width = min(result.width, area.width)
+    result.size.height = min(result.height, area.height)
+    result.origin.x = min(max(result.minX, area.minX), area.maxX - result.width)
+    result.origin.y = min(max(result.minY, area.minY), area.maxY - result.height)
+    return result
+  }
+
+  @objc private func miniFrameChanged() {
+    guard isMini else { return }
+    miniReport?.cancel()
+    let report = DispatchWorkItem { [weak self] in
+      guard let self = self, self.isMini else { return }
+      let f = self.frame
+      self.channel?.invokeMethod("miniFrame", arguments: [f.minX, f.minY, f.width, f.height].map(Double.init))
+    }
+    miniReport = report
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: report)
   }
 
   private func showLyrics(_ args: [String: Any]) {

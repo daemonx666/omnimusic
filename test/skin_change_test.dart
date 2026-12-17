@@ -8,6 +8,7 @@ import 'package:omnimusic/core/plugins/package.dart';
 import 'package:omnimusic/core/plugins/plugins.dart';
 import 'package:omnimusic/core/plugins/presets.dart';
 import 'package:omnimusic/workspace.dart';
+import 'package:omnimusic/core/skins/player_look.dart';
 import 'package:omnimusic/core/skins/skin.dart';
 
 class _SettingsStore extends Store {
@@ -48,8 +49,8 @@ void main() {
     () async {
       final old = Skin({});
       await old.load();
-      expect(old.playerLayout, PlayerLayout.vinyl);
-      expect(old.lyricMotion, LyricMotion.bounce);
+      expect(PlayerLook.resolve(old).layout, PlayerLayout.vinyl);
+      expect(PlayerLook.resolve(old).motion, LyricMotion.bounce);
       final example = Skin(
         object(
           jsonDecode(
@@ -58,8 +59,8 @@ void main() {
         ),
       );
       await example.load();
-      expect(example.playerLayout, PlayerLayout.portraitLyrics);
-      expect(example.lyricMotion, LyricMotion.bounce);
+      expect(PlayerLook.resolve(example).layout, PlayerLayout.portraitLyrics);
+      expect(PlayerLook.resolve(example).motion, LyricMotion.bounce);
       for (final (player, path) in [
         (true, 'skin.player'),
         ({'layout': 'unknown'}, 'skin.player.layout'),
@@ -184,8 +185,8 @@ void main() {
         });
     await app.plugins.install(skin('1.0.0', '#eeeeee', 'bounce'));
     await app.applySkin('test.skin');
-    expect(app.skin.playerLayout, PlayerLayout.portraitLyrics);
-    expect(app.skin.lyricMotion, LyricMotion.bounce);
+    expect(PlayerLook.resolve(app.skin).layout, PlayerLayout.portraitLyrics);
+    expect(PlayerLook.resolve(app.skin).motion, LyricMotion.bounce);
     final previous = app.plugins.installed['test.skin']!;
     app.settings['style'] = {
       'base': 'dark',
@@ -194,7 +195,7 @@ void main() {
     await db.put('app', 'settings', app.settings);
     await app.plugins.install(skin('2.0.0', '#dddddd', 'shake'));
     await app.refreshUpdatedSkin('test.skin', previous);
-    expect(app.skin.lyricMotion, LyricMotion.shake);
+    expect(PlayerLook.resolve(app.skin).motion, LyricMotion.shake);
     expect(app.skin.data['colors']['primary'], '#abcdef');
     expect(app.skin.data['colors']['text'], '#dddddd');
     expect(app.settings['style'], {

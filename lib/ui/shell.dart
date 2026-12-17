@@ -2,31 +2,40 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:app_links/app_links.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../core/app_release.dart';
 import '../core/db/store.dart';
 import '../core/download/files.dart';
 import '../core/library/scanner.dart';
+import '../core/library/tag_edit.dart';
 import '../core/library/aggregate.dart';
+import '../core/library/backup.dart';
 import '../core/library/collection.dart';
 import '../core/library/health.dart';
 import '../core/library/lyrics.dart';
 import '../core/servers/personal.dart';
 import '../core/player/deck.dart';
+import '../core/player/spectrum.dart';
 import '../core/plugins/package.dart';
 import '../core/plugins/presets.dart';
 import '../core/plugins/source_list.dart' as source_list;
+import '../core/skins/player_look.dart';
 import '../core/skins/skin.dart';
 import '../core/sync/journal.dart';
 import '../core/transfer/lan.dart';
@@ -40,6 +49,12 @@ part 'pages/sources.dart';
 part 'pages/settings.dart';
 part 'pages/player.dart';
 part 'pages/portrait_lyrics.dart';
+part 'pages/spectrum.dart';
+part 'pages/looks.dart';
+part 'pages/tag_editor.dart';
+part 'pages/mini_player.dart';
+part 'pages/backup.dart';
+part 'pages/lyric_share.dart';
 part 'pages/lan.dart';
 part 'pages/market.dart';
 part 'pages/listening.dart';
@@ -670,15 +685,21 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
         ),
       ],
     );
-    final bg = a.skin.background;
+    final own = a.backdrop;
+    final ownImage = own.home ? a.backdropImage : null;
+    final bg = ownImage ?? a.skin.background;
+    final crop = ownImage == null ? a.skin.crop : own;
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.space): () {
           if (!focus.hasFocus) toggle();
         },
-        const SingleActivator(LogicalKeyboardKey.keyF, meta: true): () => go(1),
-        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
-            go(1),
+        if (!a.mini) ...{
+          const SingleActivator(LogicalKeyboardKey.keyF, meta: true): () =>
+              go(1),
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
+              go(1),
+        },
         const SingleActivator(LogicalKeyboardKey.arrowRight, control: true):
             d.skipToNext,
         const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true):
@@ -696,47 +717,50 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
             if (!didPop && cursor > 0) back(-1);
           },
           child: Scaffold(
-            body: SafeArea(
-              child: Container(
-                decoration: bg == null
-                    ? null
-                    : BoxDecoration(
-                        image: DecorationImage(
-                          image: FileImage(File(bg)),
-                          fit: BoxFit.cover,
-                          opacity: 1 - a.skin.dim,
-                        ),
-                      ),
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: phone
-                          ? inner
-                          : Row(
-                              children: [
-                                sidebar(),
-                                Expanded(child: inner),
-                              ],
+            body: a.mini
+                ? _MiniPlayer(shell: this)
+                : SafeArea(
+                    child: _Framed(
+                      backdrop: bg == null
+                          ? null
+                          : Opacity(
+                              opacity: 1 - crop.dim,
+                              child: _Picture(
+                                path: bg,
+                                crop: crop,
+                                width: 1600,
+                              ),
                             ),
-                    ),
-                    if (!phone || d.current != null) playerBar(),
-                    if (phone)
-                      NavigationBar(
-                        selectedIndex: tab,
-                        height: 65,
-                        onDestinationSelected: (i) => go([0, 1, 2, 8][i]),
-                        destinations: [
-                          for (final i in [0, 1, 2, 8])
-                            NavigationDestination(
-                              icon: Icon(nav[i].$1),
-                              label: nav[i].$2,
+                      child: Column(
+                        children: [
+                          Expanded(
+                            child: phone
+                                ? inner
+                                : Row(
+                                    children: [
+                                      sidebar(),
+                                      Expanded(child: inner),
+                                    ],
+                                  ),
+                          ),
+                          if (!phone || d.current != null) playerBar(),
+                          if (phone)
+                            NavigationBar(
+                              selectedIndex: tab,
+                              height: 65,
+                              onDestinationSelected: (i) => go([0, 1, 2, 8][i]),
+                              destinations: [
+                                for (final i in [0, 1, 2, 8])
+                                  NavigationDestination(
+                                    icon: Icon(nav[i].$1),
+                                    label: nav[i].$2,
+                                  ),
+                              ],
                             ),
                         ],
                       ),
-                  ],
-                ),
-              ),
-            ),
+                    ),
+                  ),
           ),
         ),
       ),

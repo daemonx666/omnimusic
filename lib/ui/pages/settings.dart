@@ -186,6 +186,61 @@ extension _Settings on _Shell {
         trailing: const Icon(Icons.refresh),
         onTap: () => guard(() => a.checkUpdates(reportLimit: true)),
       ),
+      section(t('备份与恢复', 'Backup and restore')),
+      ListTile(
+        leading: const Icon(Icons.save_alt),
+        title: Text(t('导出备份', 'Export a backup')),
+        subtitle: Text(
+          t(
+            '歌单、喜欢、播放历史、歌词绑定、设置和外观',
+            'Playlists, likes, history, lyrics, settings and looks',
+          ),
+        ),
+        onTap: exportBackup,
+      ),
+      ListTile(
+        leading: const Icon(Icons.settings_backup_restore),
+        title: Text(t('从备份恢复', 'Restore a backup')),
+        onTap: importBackup,
+      ),
+      ListTile(
+        leading: const Icon(Icons.undo),
+        title: Text(t('撤销标签修改', 'Undo tag edits')),
+        subtitle: Text(t('保留最近 5 批', 'Keeps the last 5 batches')),
+        onTap: undoTagBatch,
+      ),
+      section(t('关于', 'About')),
+      ListTile(
+        leading: const Icon(Icons.info_outline),
+        title: Text('OmniMusic $appVersion'),
+        subtitle: Text(
+          a.appRelease == null
+              ? t('点按检查新版本', 'Tap to check for a new version')
+              : t(
+                  '新版本 ${a.appRelease!.version} 可用',
+                  'Version ${a.appRelease!.version} is available',
+                ),
+        ),
+        onTap: () => guard(() async {
+          final release = a.appRelease ?? await a.checkAppRelease();
+          if (release == null) {
+            toast(t('没有发现新版本', 'No new version found'));
+          } else {
+            await showAppRelease(release);
+          }
+        }),
+      ),
+      SwitchListTile(
+        title: Text(t('提示新版本', 'Notify about new versions')),
+        subtitle: Text(
+          t(
+            '每天最多查询一次 GitHub，不自动下载',
+            'Asks GitHub at most once a day. Never downloads.',
+          ),
+        ),
+        value: a.settings['appUpdates'] != false,
+        onChanged: (v) => a.set('appUpdates', v),
+      ),
       section(t('诊断记录', 'Diagnostics')),
       for (final message in a.logs)
         Padding(
@@ -195,6 +250,35 @@ extension _Settings on _Shell {
       const SizedBox(height: 28),
     ],
   );
+  Future<void> showAppRelease(AppRelease release) async {
+    final open = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('OmniMusic ${release.version}'),
+        content: SingleChildScrollView(
+          child: Text(
+            release.notes.isEmpty
+                ? t('前往发布页查看说明和下载。', 'See the release page for details.')
+                : release.notes,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(t('以后再说', 'Later')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(t('打开发布页', 'Open release page')),
+          ),
+        ],
+      ),
+    );
+    if (open == true) {
+      await launchUrl(release.page, mode: LaunchMode.externalApplication);
+    }
+  }
+
   Future<void> style(Json values) async {
     final overrides = <String, dynamic>{...?a.settings['style'] as Json?};
     for (final entry in values.entries) {
@@ -255,6 +339,23 @@ extension _Settings on _Shell {
                 child: Text(a.plugins.installed[id]!['name']),
               ),
           ],
+        ),
+        section(t('背景与播放页', 'Background and player')),
+        ListTile(
+          leading: const Icon(Icons.image_outlined),
+          title: Text(t('自选背景', 'My background')),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: editBackdrop,
+        ),
+        ListTile(
+          leading: const Icon(Icons.tune_rounded),
+          title: Text(t('播放外观', 'Player appearance')),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => editLook(
+            d.current ??
+                a.local.firstOrNull ??
+                Song('l:preview', 'OmniMusic', artist: t('预览', 'Preview')),
+          ),
         ),
         section(t('编辑当前皮肤', 'Edit current skin')),
         for (final key in [

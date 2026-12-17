@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
-
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart' show Media;
 
@@ -11,23 +11,32 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'core/app_release.dart';
+import 'core/db/aliases.dart';
 import 'core/db/store.dart';
 import 'core/db/record_protection.dart';
 import 'core/download/downloads.dart';
 import 'core/download/files.dart';
+import 'core/library/backup.dart';
 import 'core/library/lyrics.dart';
 import 'core/library/health.dart';
 import 'core/library/collection.dart';
 import 'core/servers/personal.dart';
 import 'core/library/scanner.dart';
+import 'core/library/tag_edit.dart';
 import 'core/player/deck.dart';
+import 'core/player/spectrum.dart';
 import 'core/plugins/plugins.dart';
 import 'core/plugins/package.dart';
+import 'core/skins/player_look.dart';
 import 'core/skins/skin.dart';
 import 'core/sync/journal.dart';
 import 'core/transfer/lan.dart';
 
+part 'backups.dart';
 part 'listening.dart';
+part 'looks.dart';
+part 'tags.dart';
 
 class MusicAccessDenied implements Exception {
   final bool audio, deviceLibrary, playback;
@@ -68,6 +77,7 @@ class Workspace extends ChangeNotifier {
   late final Journal journal;
   late final CollectionTools collections = CollectionTools(journal);
   late final Deck deck;
+  late final spectrum = SpectrumAnalyzer(p.join(home, 'spectrum'), log);
   late final Downloads downloads;
   late final Lan lan;
   final settings = <String, dynamic>{};
@@ -107,6 +117,11 @@ class Workspace extends ChangeNotifier {
 
   List<Lyric> lyrics = [];
   Skin skin = Skin({});
+  final looks = <String, LookPreset>{};
+  String? backdropImage;
+
+  /// The desktop window is showing the compact player.
+  bool mini = false;
   bool scanning = false;
   final scanProgress = ValueNotifier<ScanProgress>((
     processed: 0,
@@ -182,6 +197,11 @@ class Workspace extends ChangeNotifier {
       );
     }
     settings['device'] ??= uid();
+    if (settings['scanRevision'] != metadataRevision) {
+      // Read the media library once more for newly supported fields.
+      settings.remove('mediaRevision');
+      settings['scanRevision'] = metadataRevision;
+    }
     settings['folder'] ??= p.join(
       Platform.isMacOS
           ? p.join(Platform.environment['HOME'] ?? home, 'Music')
@@ -248,6 +268,7 @@ class Workspace extends ChangeNotifier {
       reload,
     );
     await applySkin(settings['skin'], save: false);
+    await loadLooks();
     for (final dir in {
       ...roots,
       ...lan.shareRoots,
@@ -348,8 +369,16 @@ class Workspace extends ChangeNotifier {
       }
     };
     if (desktop) deck.position.addListener(_displayLyrics);
-    if (Platform.isWindows) {
+    if (desktop) {
       platform.setMethodCallHandler((call) async {
+        if (call.method == 'miniFrame') {
+          final frame = call.arguments;
+          if (mini && frame is List && frame.length == 4) {
+            settings['miniFrame'] = frame.cast<double>();
+            await db.put('app', 'settings', settings);
+          }
+          return;
+        }
         if (call.method != 'mediaCommand') return;
         switch (call.arguments) {
           case 'play':
@@ -379,6 +408,45 @@ class Workspace extends ChangeNotifier {
       lan.start().catchError((Object e) => log(e.toString()));
     }
     unawaited(checkUpdates());
+    unawaited(checkAppRelease(automatic: true));
+  }
+
+  AppRelease? appRelease;
+
+  /// Automatic checks run at most once a day and stay silent when they fail.
+  Future<AppRelease?> checkAppRelease({bool automatic = false}) async {
+    if (automatic) {
+      if (settings['appUpdates'] == false) return null;
+      final last = settings['appUpdateChecked'];
+      if (last is int &&
+          last <= now() &&
+          now() - last < Duration.millisecondsPerDay) {
+        return null;
+      }
+    }
+    try {
+      final release = await latestAppRelease();
+      if (_disposed) return null;
+      appRelease = release;
+      final first =
+          automatic &&
+          release != null &&
+          settings['appUpdateSeen'] != release.version;
+      if (first) settings['appUpdateSeen'] = release.version;
+      await set('appUpdateChecked', now());
+      if (first) {
+        onNotice?.call(
+          lang == 'zh'
+              ? 'OmniMusic ${release.version} 已发布，可在设置中查看'
+              : 'OmniMusic ${release.version} is out. See Settings for details.',
+        );
+      }
+      return release;
+    } catch (e) {
+      if (!automatic) rethrow;
+      if (!_disposed) log('App update · ${e.runtimeType}');
+      return null;
+    }
   }
 
   Future<void> checkUpdates({bool reportLimit = false}) async {
@@ -958,7 +1026,7 @@ class Workspace extends ChangeNotifier {
       deck.position.removeListener(_displayLyrics);
       await _native('desktopLyrics', {'visible': false});
     }
-    if (Platform.isWindows) platform.setMethodCallHandler(null);
+    if (desktop) platform.setMethodCallHandler(null);
     await _events?.cancel();
     personal.close();
     debounce?.cancel();
@@ -970,6 +1038,7 @@ class Workspace extends ChangeNotifier {
     await lan.stop();
     await plugins.close();
     await downloads.close();
+    await spectrum.close();
     await deck.close();
     await db.close();
     scanProgress.dispose();

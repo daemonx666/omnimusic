@@ -641,6 +641,7 @@ extension _Library on _Shell {
         final batch = all.length > 1;
         final downloads = all.where(a.downloads.downloadable).length;
         final transferable = all.where((track) => track.path != null).length;
+        final editable = all.where(canEditTags).length;
         final title = batch
             ? t('${all.length} 首歌曲', '${all.length} tracks')
             : s.title;
@@ -666,6 +667,7 @@ extension _Library on _Shell {
             'fetch': t('从对方设备获取', 'Get from device'),
           if (list != null && item != null)
             'remove': t('移出歌单', 'Remove from playlist'),
+          if (editable > 0) 'tags': count(t('编辑标签', 'Edit tags'), editable),
           if (!batch) 'info': t('歌曲信息', 'Track info'),
         });
         if (action == null) return;
@@ -675,6 +677,8 @@ extension _Library on _Shell {
             if (track != null) await d.replace([track]);
           case 'listening':
             await playbackOptions(s);
+          case 'tags':
+            await editTags(all.where(canEditTags).toList());
           case 'rematch':
             rematching = (list: list!.id, item: item!, original: s);
             searchKind = 'tracks';

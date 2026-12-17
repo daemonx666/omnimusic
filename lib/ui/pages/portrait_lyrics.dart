@@ -1,32 +1,65 @@
 part of '../shell.dart';
 
-class _PortraitBackdrop extends StatelessWidget {
-  final String? path;
-  final Color tint;
-
-  const _PortraitBackdrop({required this.path, required this.tint});
+/// Shows a picture with the crop chosen by the user.
+class _Picture extends StatelessWidget {
+  final String path;
+  final Backdrop crop;
+  final int width;
+  const _Picture({required this.path, required this.crop, this.width = 1280});
 
   @override
   Widget build(BuildContext context) {
-    final coverPath = path;
+    final focus = Alignment(crop.x, crop.y);
+    return ClipRect(
+      child: Transform.scale(
+        scale: crop.zoom,
+        alignment: focus,
+        child: Image(
+          image: ResizeImage(
+            FileImage(File(path)),
+            width: width,
+            height: width,
+            policy: ResizeImagePolicy.fit,
+          ),
+          fit: BoxFit.cover,
+          width: double.infinity,
+          height: double.infinity,
+          alignment: focus,
+          gaplessPlayback: true,
+          excludeFromSemantics: true,
+          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        ),
+      ),
+    );
+  }
+}
+
+class _PortraitBackdrop extends StatelessWidget {
+  final ({String path, Backdrop crop})? picture;
+  final Color tint;
+  final double dim;
+
+  const _PortraitBackdrop({
+    required this.picture,
+    required this.tint,
+    this.dim = 0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = picture;
     return Stack(
       fit: StackFit.expand,
       children: [
         DecoratedBox(
           decoration: BoxDecoration(gradient: PortraitPalette.fallback(tint)),
         ),
-        if (coverPath != null)
-          Image(
-            image: ResizeImage(
-              FileImage(File(coverPath)),
-              width: 1280,
-              height: 1280,
-              policy: ResizeImagePolicy.fit,
-            ),
-            fit: BoxFit.cover,
-            excludeFromSemantics: true,
-            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        if (shown != null) _Picture(path: shown.path, crop: shown.crop),
+        ColoredBox(
+          color: PortraitPalette.shade(
+            1 - (1 - dim) * (1 - (shown?.crop.dim ?? 0)),
           ),
+        ),
         const DecoratedBox(
           decoration: BoxDecoration(gradient: PortraitPalette.scrim),
         ),
@@ -37,16 +70,20 @@ class _PortraitBackdrop extends StatelessWidget {
 
 class _PortraitLyrics extends StatelessWidget {
   final Workspace app;
-  final LyricMotion motion;
+  final PlayerLook look;
+  final bool still;
   final OmniColors colors;
   final String empty;
+  final ValueChanged<int>? onShare;
 
   const _PortraitLyrics({
     super.key,
     required this.app,
-    required this.motion,
+    required this.look,
     required this.colors,
     required this.empty,
+    this.still = false,
+    this.onShare,
   });
 
   @override
@@ -58,12 +95,14 @@ class _PortraitLyrics extends StatelessWidget {
       );
     }
     final visibleMotion =
-        MediaQuery.disableAnimationsOf(context) ||
+        still ||
+            MediaQuery.disableAnimationsOf(context) ||
             !TickerMode.valuesOf(context).enabled
         ? LyricMotion.still
-        : motion;
+        : look.motion;
     return LayoutBuilder(
-      builder: (_, bounds) => Center(
+      builder: (_, bounds) => Align(
+        alignment: Alignment(0, look.lyricPosition),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 660),
           child: ValueListenableBuilder(
@@ -75,6 +114,7 @@ class _PortraitLyrics extends StatelessWidget {
               return _LyricEntrance(
                 line: line,
                 motion: visibleMotion,
+                strength: look.motionStrength,
                 child: line == null
                     ? const SizedBox.shrink()
                     : SingleChildScrollView(
@@ -84,7 +124,12 @@ class _PortraitLyrics extends StatelessWidget {
                           horizontal: 8,
                           vertical: 12,
                         ),
-                        child: _line(line, ms, bounds.biggest.shortestSide),
+                        child: GestureDetector(
+                          onLongPress: onShare == null
+                              ? null
+                              : () => onShare!(index),
+                          child: _line(line, ms, bounds.biggest.shortestSide),
+                        ),
                       ),
               );
             },
@@ -116,7 +161,7 @@ class _PortraitLyrics extends StatelessWidget {
         style: TextStyle(
           color: colors.text,
           fontFamily: app.skin.display,
-          fontSize: (size * .10).clamp(28.0, 62.0),
+          fontSize: (size * .10).clamp(28.0, 62.0) * look.lyricScale,
           fontWeight: FontWeight.w800,
           height: 1.16,
           shadows: const [
@@ -132,7 +177,7 @@ class _PortraitLyrics extends StatelessWidget {
             textAlign: TextAlign.center,
             style: TextStyle(
               color: colors.textSecondary,
-              fontSize: 16,
+              fontSize: 16 * look.lyricScale,
               height: 1.35,
               shadows: const [
                 Shadow(color: PortraitPalette.textShadow, blurRadius: 12),
@@ -147,11 +192,13 @@ class _PortraitLyrics extends StatelessWidget {
 class _LyricEntrance extends StatefulWidget {
   final Lyric? line;
   final LyricMotion motion;
+  final double strength;
   final Widget child;
 
   const _LyricEntrance({
     required this.line,
     required this.motion,
+    required this.strength,
     required this.child,
   });
 
@@ -194,14 +241,24 @@ class _LyricEntranceState extends State<_LyricEntrance>
       return switch (widget.motion) {
         LyricMotion.still => child!,
         LyricMotion.bounce => Transform.translate(
-          offset: Offset(0, 10 * (1 - Curves.easeOutCubic.transform(time))),
+          offset: Offset(
+            0,
+            10 * widget.strength * (1 - Curves.easeOutCubic.transform(time)),
+          ),
           child: Transform.scale(
-            scale: .93 + .07 * Curves.easeOutBack.transform(time),
+            scale:
+                1 -
+                .07 *
+                    widget.strength *
+                    (1 - Curves.easeOutBack.transform(time)),
             child: child,
           ),
         ),
         LyricMotion.shake => Transform.translate(
-          offset: Offset(4 * math.sin(time * 6 * math.pi) * (1 - time), 0),
+          offset: Offset(
+            4 * widget.strength * math.sin(time * 6 * math.pi) * (1 - time),
+            0,
+          ),
           child: child,
         ),
       };

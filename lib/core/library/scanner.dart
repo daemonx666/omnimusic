@@ -10,12 +10,17 @@ import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
+import '../db/aliases.dart';
 import '../db/store.dart';
 import 'initials.dart';
 import 'metadata_bounds.dart';
 import 'vorbis_tags.dart';
 
 export 'initials.dart' show initials;
+
+/// Raise this when scans start to read more fields. Files from an older
+/// revision are read again once.
+const metadataRevision = 'm2';
 
 const audioExtensions = {
   '.mp3',
@@ -44,6 +49,86 @@ bool matches(Song s, String query) {
   return q.isEmpty ||
       normalize('${s.title} ${s.artist} ${s.album} ${s.searchInitials}')
           .contains(q);
+}
+
+List<String>? _genres(AudioMetadata? tag) {
+  final values = {
+    for (final value in tag?.genres ?? const <String>[])
+      if (value.trim().isNotEmpty) value.trim(),
+  };
+  return values.isEmpty ? null : values.toList();
+}
+
+int? _year(AudioMetadata? tag) {
+  final year = tag?.year?.year;
+  return year != null && year > 0 && year < 10000 ? year : null;
+}
+
+/// Reads a file's tags. [identity] is the artist that takes part in the track
+/// key. The tag library reports an MP3's album artist as its artist, and keys
+/// in existing libraries were made that way. Keep those keys valid while the
+/// two fields are shown correctly.
+({AudioMetadata tag, String? identity}) readTrack(
+  File file, {
+  bool getImage = false,
+}) {
+  if (p.extension(file.path).toLowerCase() == '.mp3') {
+    final raw = readAllMetadata(file, getImage: getImage);
+    if (raw is Mp3Metadata) {
+      final content = raw.contentType?.trim() ?? '';
+      final numbered = RegExp(r'^\(?\d+\)?$').hasMatch(content);
+      final tag = AudioMetadata(
+        file: file,
+        title: raw.songName,
+        artist: raw.leadPerformer ?? raw.bandOrOrchestra ?? raw.originalArtist,
+        album: raw.album,
+        albumArtist: raw.bandOrOrchestra,
+        year: switch (raw.year ?? raw.originalReleaseYear) {
+          final int year => DateTime(year),
+          _ => null,
+        },
+        trackNumber: raw.trackNumber,
+        trackTotal: raw.trackTotal,
+        discNumber: raw.discNumber,
+        totalDisc: raw.totalDics,
+        duration: raw.duration,
+        bitrate: raw.bitrate,
+        sampleRate: raw.samplerate,
+        language: raw.languages,
+        lyrics: raw.lyric,
+      );
+      tag.pictures = raw.pictures;
+      // A name such as "80s" is not a number from the ID3v1 genre list.
+      tag.genres = content.isEmpty || numbered || content.contains(_splits)
+          ? raw.genres
+          : [content.replaceFirst(RegExp(r'^\(\d+\)'), '')];
+      return (
+        tag: tag,
+        identity:
+            raw.bandOrOrchestra ?? raw.leadPerformer ?? raw.originalArtist,
+      );
+    }
+  }
+  final tag = readMetadata(file, getImage: getImage);
+  return (tag: tag, identity: tag.artist);
+}
+
+final _splits = RegExp(r'[;/|,]');
+
+/// The key a new copy of the file at [path] would receive.
+Future<String> fileTrackKey(String path) =>
+    Isolate.run(() => _fileTrackKey(File(path)));
+
+String _fileTrackKey(File file) {
+  final (:tag, :identity) = readTrack(file);
+  return trackKey(
+    tag.title?.trim().isNotEmpty == true
+        ? tag.title!
+        : p.basenameWithoutExtension(file.path),
+    identity ?? '',
+    tag.album ?? '',
+    tag.duration?.inMilliseconds ?? 0,
+  );
 }
 
 typedef ScanProgress = ({int processed, int total, bool saving});
@@ -99,11 +184,12 @@ ScanResult _scan(
           ? ''
           : ':${companion.size}:${sha1.convert(utf8.encode(jsonEncode([label, lrc.path])))}|$doc';
       final stamp =
-          '${stat.size}:${stat.modified.millisecondsSinceEpoch}:${companion.modified.millisecondsSinceEpoch}$suffix';
+          '${stat.size}:${stat.modified.millisecondsSinceEpoch}:${companion.modified.millisecondsSinceEpoch}:$metadataRevision$suffix';
       if (known[path] == stamp) continue;
       AudioMetadata? tag;
+      String? identity;
       try {
-        tag = readMetadata(
+        (:tag, :identity) = readTrack(
           file,
           getImage: allowEmbeddedImages(file, stat.size),
         );
@@ -147,7 +233,7 @@ ScanResult _scan(
         lyrics = utf8.decode(lrc.readAsBytesSync(), allowMalformed: true);
       }
       changed.add({
-        'key': trackKey(title, artist, album, ms),
+        'key': trackKey(title, identity ?? '', album, ms),
         'path': path,
         'stamp': stamp,
         'cover': cover,
@@ -162,6 +248,9 @@ ScanResult _scan(
           'albumArtist': tag?.albumArtist,
           'track': tag?.trackNumber,
           'disc': tag?.discNumber,
+          // Keep empty values so a cleared tag replaces the stored one.
+          'genres': _genres(tag),
+          'year': _year(tag),
           'format': ext.substring(1),
           'bitrate': tag?.bitrate,
           'sampleRate': tag?.sampleRate,
@@ -330,12 +419,25 @@ class Scanner {
           ))
             record['path'] as String: record['track'] as String,
         };
+        final aliases = await db.aliasesFor([
+          for (final row in group) row['key'] as String,
+        ]);
         for (final row in group) {
-          row['key'] =
+          final computed = row['key'] as String;
+          final key =
               sourceKey ??
               byDocument[documents[row['path']]] ??
               mapped[row['path']] ??
-              row['key'];
+              aliases[computed] ??
+              computed;
+          row['key'] = key;
+          // The file was retagged here or by another program. Let copies of
+          // it resolve to the same track later.
+          if (sourceKey == null &&
+              key.startsWith('l:') &&
+              aliases[computed] != key) {
+            await db.rememberAlias(computed, key);
+          }
         }
         final existing = {
           for (final record in await db.rows(
@@ -443,7 +545,7 @@ typedef _ReplaceFile = int Function(
 
 // Both operations replace the existing file in the same directory in one OS
 // operation. File.rename's contract does not promise atomic replacement.
-void _replaceFile(String replacement, String destination) {
+void replaceFile(String replacement, String destination) {
   if (Platform.isWindows) {
     final replace = DynamicLibrary.open('kernel32.dll')
         .lookupFunction<_ReplaceFileNative, _ReplaceFile>('ReplaceFileW');
@@ -616,5 +718,5 @@ Future<void> writeTags(
       after.modified != before.modified) {
     throw FileSystemException('Audio changed while writing tags', file);
   }
-  _replaceFile(target.path, original.path);
+  replaceFile(target.path, original.path);
 });

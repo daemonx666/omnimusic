@@ -1,6 +1,7 @@
 package io.github.daemonx666.omnimusic
 
 import android.app.*
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -19,11 +20,15 @@ private object PlatformState {
     var multicast: WifiManager.MulticastLock? = null
     var treeResult: MethodChannel.Result? = null
     var treeReadOnly = false
+    var writeResult: MethodChannel.Result? = null
     val exportLock = Any()
 }
 
 class MainActivity : AudioServiceActivity() {
-    companion object { private const val PICK_DOWNLOAD_TREE = 27186 }
+    companion object {
+        private const val PICK_DOWNLOAD_TREE = 27186
+        private const val WRITE_MEDIA = 27187
+    }
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
@@ -118,6 +123,24 @@ class MainActivity : AudioServiceActivity() {
                             runOnUiThread { result.success(revision) }
                         }.start()
                     }
+                    "requestMediaWrite" -> {
+                        val paths = (call.arguments as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                        when {
+                            Build.VERSION.SDK_INT < 30 -> result.success(false)
+                            PlatformState.writeResult != null -> result.error("busy", "Permission request already in progress", null)
+                            else -> {
+                                val uris = mediaUris(paths)
+                                if (uris.size != paths.toSet().size) result.success(false)
+                                else {
+                                    PlatformState.writeResult = result
+                                    try {
+                                        val request = MediaStore.createWriteRequest(contentResolver, uris)
+                                        startIntentSenderForResult(request.intentSender, WRITE_MEDIA, null, 0, 0, 0)
+                                    } catch (e: Exception) { PlatformState.writeResult = null; throw e }
+                                }
+                            }
+                        }
+                    }
                     "media" -> Thread {
                         try {
                             val paths = mutableListOf<String>()
@@ -135,9 +158,27 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
+    private fun mediaUris(paths: List<String>): List<Uri> {
+        val audio = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val found = mutableListOf<Uri>()
+        for (part in paths.distinct().chunked(400)) {
+            val marks = part.joinToString(",") { "?" }
+            contentResolver.query(audio, arrayOf(MediaStore.Audio.Media._ID),
+                "${MediaStore.Audio.Media.DATA} IN ($marks)", part.toTypedArray(), null)?.use {
+                while (it.moveToNext()) found.add(ContentUris.withAppendedId(audio, it.getLong(0)))
+            }
+        }
+        return found
+    }
+
     @Deprecated("Activity result is delivered by the Flutter activity")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == WRITE_MEDIA) {
+            PlatformState.writeResult?.success(resultCode == RESULT_OK)
+            PlatformState.writeResult = null
+            return
+        }
         if (requestCode != PICK_DOWNLOAD_TREE) return
         val callback = PlatformState.treeResult ?: return
         val readOnly = PlatformState.treeReadOnly
@@ -159,6 +200,8 @@ class MainActivity : AudioServiceActivity() {
         if (isFinishing && !isChangingConfigurations) {
             PlatformState.treeResult?.error("cancelled", "Directory selection cancelled", null)
             PlatformState.treeResult = null
+            PlatformState.writeResult?.success(false)
+            PlatformState.writeResult = null
         }
         super.onDestroy()
     }

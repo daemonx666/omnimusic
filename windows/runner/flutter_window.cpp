@@ -24,6 +24,8 @@ winrt::Windows::Media::SystemMediaTransportControls controls{nullptr};
 winrt::event_token button_token{};
 HWND lyrics_window = nullptr;
 std::wstring lyric, translation;
+bool mini_window = false;
+WINDOWPLACEMENT full_placement{};
 constexpr UINT kMediaCommand = WM_APP + 101;
 constexpr UINT kCoverReady = WM_APP + 102;
 using Cover = winrt::Windows::Storage::Streams::RandomAccessStreamReference;
@@ -93,6 +95,64 @@ int64_t int_field(const Map& map, const char* key) {
   if (const auto n = std::get_if<int64_t>(v)) return *n;
   if (const auto n = std::get_if<int32_t>(v)) return *n;
   return 0;
+}
+double double_at(const flutter::EncodableList& list, size_t i) {
+  if (i >= list.size()) return 0;
+  if (const auto n = std::get_if<double>(&list[i])) return *n;
+  if (const auto n = std::get_if<int32_t>(&list[i])) return *n;
+  if (const auto n = std::get_if<int64_t>(&list[i])) return static_cast<double>(*n);
+  return 0;
+}
+int Scaled(HWND window, int value) {
+  return MulDiv(value, static_cast<int>(GetDpiForWindow(window)), 96);
+}
+// Bring a frame back when its display was disconnected or rearranged.
+RECT Visible(RECT r) {
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (!GetMonitorInfo(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &info)) return r;
+  const RECT area = info.rcWork;
+  const LONG width = std::min<LONG>(r.right - r.left, area.right - area.left);
+  const LONG height = std::min<LONG>(r.bottom - r.top, area.bottom - area.top);
+  const LONG left = std::clamp<LONG>(r.left, area.left, area.right - width);
+  const LONG top = std::clamp<LONG>(r.top, area.top, area.bottom - height);
+  return RECT{left, top, left + width, top + height};
+}
+// Frames are physical screen pixels: left, top, width, height.
+void SetMini(HWND window, const Map& args) {
+  const bool wanted = bool_field(args, "mini");
+  const HWND order = wanted && bool_field(args, "onTop") ? HWND_TOPMOST : HWND_NOTOPMOST;
+  if (wanted) {
+    if (!mini_window) {
+      full_placement.length = sizeof(full_placement);
+      GetWindowPlacement(window, &full_placement);
+      if (IsZoomed(window)) ShowWindow(window, SW_RESTORE);
+    }
+    RECT now; GetWindowRect(window, &now);
+    RECT target{now.right - Scaled(window, 360), now.top, now.right, now.top + Scaled(window, 190)};
+    const auto saved = field(args, "frame");
+    const auto frame = saved ? std::get_if<flutter::EncodableList>(saved) : nullptr;
+    if (frame && frame->size() == 4 && double_at(*frame, 2) > 0 && double_at(*frame, 3) > 0) {
+      target.left = static_cast<LONG>(double_at(*frame, 0));
+      target.top = static_cast<LONG>(double_at(*frame, 1));
+      target.right = target.left + static_cast<LONG>(double_at(*frame, 2));
+      target.bottom = target.top + static_cast<LONG>(double_at(*frame, 3));
+    }
+    const auto height = field(args, "height");
+    if (const auto value = height ? std::get_if<double>(height) : nullptr) {
+      target = now;
+      target.bottom = now.top + Scaled(window, static_cast<int>(*value));
+    }
+    mini_window = true;
+    target = Visible(target);
+    SetWindowPos(window, order, target.left, target.top, target.right - target.left,
+                 target.bottom - target.top, SWP_SHOWWINDOW);
+  } else if (mini_window) {
+    mini_window = false;
+    SetWindowPos(window, order, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    full_placement.rcNormalPosition = Visible(full_placement.rcNormalPosition);
+    SetWindowPlacement(window, &full_placement);
+  }
 }
 LRESULT CALLBACK LyricsProc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_NCHITTEST) return HTCAPTION;
@@ -185,6 +245,9 @@ bool FlutterWindow::OnCreate() {
     if (call.method_name() == "desktopLyrics" && args) {
       ShowLyrics(host, *args); result->Success(); return;
     }
+    if (call.method_name() == "miniWindow" && args) {
+      SetMini(host, *args); result->Success(); return;
+    }
     if (call.method_name() == "nowPlaying" && args) {
       if (!controls) { result->Error("media", "System media controls unavailable"); return; }
       try {
@@ -271,6 +334,22 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return 0;
   }
   switch (message) {
+    case WM_GETMINMAXINFO:
+      if (mini_window) {
+        auto limits = reinterpret_cast<MINMAXINFO*>(lparam);
+        limits->ptMinTrackSize.x = Scaled(hwnd, 300);
+        limits->ptMinTrackSize.y = Scaled(hwnd, 180);
+        return 0;
+      }
+      break;
+    case WM_EXITSIZEMOVE:
+      if (mini_window && platform_channel) {
+        RECT r; GetWindowRect(hwnd, &r);
+        platform_channel->InvokeMethod("miniFrame", std::make_unique<Value>(flutter::EncodableList{
+          Value(static_cast<double>(r.left)), Value(static_cast<double>(r.top)),
+          Value(static_cast<double>(r.right - r.left)), Value(static_cast<double>(r.bottom - r.top))}));
+      }
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

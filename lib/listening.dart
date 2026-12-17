@@ -36,6 +36,36 @@ extension Listening on Workspace {
     );
   }
 
+  bool get miniOnTop => settings['miniOnTop'] != false;
+
+  /// Turns the window into a compact player and back. One window keeps a
+  /// single queue, position and volume without copying state anywhere.
+  Future<void> setMini(bool enabled) async {
+    if (!desktop || enabled == mini) return;
+    await platform.invokeMethod<void>('miniWindow', {
+      'mini': enabled,
+      'onTop': miniOnTop,
+      if (settings['miniFrame'] is List) 'frame': settings['miniFrame'],
+    });
+    mini = enabled;
+    changed();
+  }
+
+  Future<void> resizeMini(double height) => platform.invokeMethod<void>(
+    'miniWindow',
+    {'mini': true, 'onTop': miniOnTop, 'height': height},
+  );
+
+  Future<void> pinMini(bool enabled) async {
+    await set('miniOnTop', enabled);
+    if (!mini) return;
+    await platform.invokeMethod<void>('miniWindow', {
+      'mini': true,
+      'onTop': enabled,
+      if (settings['miniFrame'] is List) 'frame': settings['miniFrame'],
+    });
+  }
+
   Future<void> displayOption(String option, bool enabled) async {
     await set(option, enabled);
     _displayLyrics();

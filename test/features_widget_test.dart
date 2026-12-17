@@ -354,8 +354,10 @@ void main() {
         final stored = await tester.runAsync(
           () => app.db.read('app', 'settings'),
         );
-        expect(stored?['playerLayout'], 'portraitLyrics');
-        expect(stored?['lyricMotion'], 'shake');
+        expect(stored?['playerStyle'], {
+          'layout': 'portraitLyrics',
+          'lyricMotion': 'shake',
+        });
         app.skin = Skin({
           'player': {'layout': 'portraitLyrics', 'lyricMotion': 'still'},
         });
@@ -367,7 +369,8 @@ void main() {
         expect(label, findsOneWidget);
         expectReadableControls(Brightness.dark);
         await tap(find.byTooltip('播放外观'));
-        await tap(find.text('跟随皮肤'));
+        // The first group is the layout.
+        await tap(find.text('跟随皮肤').first);
         await tester.tapAt(const Offset(12, 12));
         await tester.pumpAndSettle();
         expect(label, findsNothing);

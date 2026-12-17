@@ -234,6 +234,12 @@ extension _Player on _Shell {
                           color: c.primary,
                         ),
                       ),
+                    if (a.desktop)
+                      icon(
+                        Icons.picture_in_picture_alt_outlined,
+                        () => showMini(),
+                        t('迷你播放器', 'Mini player'),
+                      ),
                     icon(
                       Icons.lyrics_outlined,
                       s == null ? null : nowPlaying,
@@ -263,6 +269,36 @@ extension _Player on _Shell {
     );
   }
 
+  Widget queueList() => ReorderableListView.builder(
+    buildDefaultDragHandles: false,
+    itemCount: d.tracks.length,
+    onReorderItem: (from, to) => d.edit((q) => q.insert(to, q.removeAt(from))),
+    itemBuilder: (_, i) {
+      final s = d.tracks[i];
+      return ListTile(
+        key: ValueKey('$i-${s.key}'),
+        leading: cover(s, 38),
+        title: text(s.title, color: d.index == i ? c.primary : c.text),
+        subtitle: text(s.artist, size: 12),
+        onTap: () => d.select(i),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            icon(
+              Icons.close,
+              () => d.edit((q) => q.removeAt(i)),
+              t('移除', 'Remove'),
+            ),
+            ReorderableDragStartListener(
+              index: i,
+              child: const Icon(Icons.drag_handle),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+
   void queue() {
     showModalBottomSheet<void>(
       context: context,
@@ -285,41 +321,7 @@ extension _Player on _Shell {
                   if (ctx.mounted) Navigator.pop(ctx);
                 }, t('清空队列', 'Clear queue')),
               ),
-              Expanded(
-                child: ReorderableListView.builder(
-                  buildDefaultDragHandles: false,
-                  itemCount: d.tracks.length,
-                  onReorderItem: (from, to) =>
-                      d.edit((q) => q.insert(to, q.removeAt(from))),
-                  itemBuilder: (_, i) {
-                    final s = d.tracks[i];
-                    return ListTile(
-                      key: ValueKey('$i-${s.key}'),
-                      leading: cover(s, 38),
-                      title: text(
-                        s.title,
-                        color: d.index == i ? c.primary : c.text,
-                      ),
-                      subtitle: text(s.artist, size: 12),
-                      onTap: () => d.select(i),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          icon(
-                            Icons.close,
-                            () => d.edit((q) => q.removeAt(i)),
-                            t('移除', 'Remove'),
-                          ),
-                          ReorderableDragStartListener(
-                            index: i,
-                            child: const Icon(Icons.drag_handle),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
+              Expanded(child: queueList()),
             ],
           ),
         ),
@@ -327,81 +329,166 @@ extension _Player on _Shell {
     );
   }
 
-  PlayerLayout get _playerLayout =>
-      PlayerLayout.parse(a.settings['playerLayout']) ?? a.skin.playerLayout;
+  Color? _accent(PlayerLook look) =>
+      look.accent == null ? null : hexColor(look.accent!);
 
-  LyricMotion get _lyricMotion =>
-      LyricMotion.parse(a.settings['lyricMotion']) ?? a.skin.lyricMotion;
-
-  void _playerAppearance(BuildContext context) {
+  void _playerAppearance(BuildContext context, Song song) {
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       useSafeArea: true,
+      isScrollControlled: true,
+      // Leave room to tap outside on small screens.
+      constraints: BoxConstraints(
+        maxWidth: 640,
+        maxHeight: MediaQuery.sizeOf(context).height * .85,
+      ),
       builder: (ctx) => SafeArea(
         top: false,
         child: ListenableBuilder(
           listenable: a,
-          builder: (_, _) => SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  t('播放外观', 'Player appearance'),
-                  style: Theme.of(ctx).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 6),
-                _appearanceChoices('playerLayout', {
-                  null: t('跟随皮肤', 'Use skin'),
-                  PlayerLayout.vinyl.name: t('经典黑胶', 'Classic vinyl'),
-                  PlayerLayout.portraitLyrics.name: t(
-                    '竖屏歌词',
-                    'Portrait lyrics',
+          builder: (_, _) {
+            final look = a.playerLook, style = a.playerStyle;
+            Widget title(String value) => Padding(
+              padding: const EdgeInsets.only(top: 12, bottom: 6),
+              child: Text(value, style: Theme.of(ctx).textTheme.titleMedium),
+            );
+            return SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  title(t('播放外观', 'Player appearance')),
+                  _lookChoices('layout', layoutNames, style['layout']),
+                  if (look.layout == PlayerLayout.portraitLyrics) ...[
+                    title(t('歌词动效', 'Lyric motion')),
+                    _lookChoices(
+                      'lyricMotion',
+                      motionNames,
+                      style['lyricMotion'],
+                    ),
+                  ],
+                  title(t('背景', 'Background')),
+                  _lookChoices(
+                    'backdrop',
+                    {
+                      for (final e in backdropNames.entries)
+                        if (e.key != BackdropSource.skin.name ||
+                            a.skin.background != null ||
+                            style['backdrop'] == e.key)
+                          e.key: e.value,
+                    },
+                    style['backdrop'],
+                    before: (value) async {
+                      if (value != BackdropSource.custom.name ||
+                          a.backdropImage != null) {
+                        return true;
+                      }
+                      Navigator.pop(ctx);
+                      await editBackdrop();
+                      return a.backdropImage != null;
+                    },
                   ),
-                }, PlayerLayout.parse(a.settings['playerLayout'])?.name),
-                if (_playerLayout == PlayerLayout.portraitLyrics) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    t('歌词动效', 'Lyric motion'),
-                    style: Theme.of(ctx).textTheme.titleMedium,
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(t('频谱', 'Spectrum')),
+                    subtitle: Text(
+                      t('仅本地歌曲，20 分钟以内', 'Local tracks up to 20 minutes'),
+                    ),
+                    value: a.settings['spectrum'] == true,
+                    onChanged: (on) => guard(() async {
+                      await a.set('spectrum', on);
+                      if (!on) a.spectrum.clear();
+                    }),
                   ),
-                  const SizedBox(height: 6),
-                  _appearanceChoices('lyricMotion', {
-                    null: t('跟随皮肤', 'Use skin'),
-                    LyricMotion.still.name: t('静态', 'Still'),
-                    LyricMotion.bounce.name: t('轻弹', 'Bounce'),
-                    LyricMotion.shake.name: t('微抖', 'Shake'),
-                  }, LyricMotion.parse(a.settings['lyricMotion'])?.name),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          unawaited(editLook(song));
+                        },
+                        icon: const Icon(Icons.tune_rounded),
+                        label: Text(t('预览与调整', 'Preview and adjust')),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          unawaited(editBackdrop());
+                        },
+                        icon: const Icon(Icons.image_outlined),
+                        label: Text(t('自选图片', 'Choose picture')),
+                      ),
+                      if (a.lyrics.isNotEmpty)
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            shareLyrics(song, null);
+                          },
+                          icon: const Icon(Icons.ios_share),
+                          label: Text(t('歌词分享图', 'Share lyrics')),
+                        ),
+                    ],
+                  ),
                 ],
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _appearanceChoices(
+  Map<String, String> get layoutNames => {
+    PlayerLayout.vinyl.name: t('经典黑胶', 'Classic vinyl'),
+    PlayerLayout.portraitLyrics.name: t('竖屏歌词', 'Portrait lyrics'),
+  };
+  Map<String, String> get motionNames => {
+    LyricMotion.still.name: t('静态', 'Still'),
+    LyricMotion.bounce.name: t('轻弹', 'Bounce'),
+    LyricMotion.shake.name: t('微抖', 'Shake'),
+  };
+  Map<String, String> get backdropNames => {
+    BackdropSource.cover.name: t('歌曲封面', 'Artwork'),
+    BackdropSource.custom.name: t('自选图片', 'My picture'),
+    BackdropSource.skin.name: t('皮肤背景', 'Skin picture'),
+  };
+
+  Widget _lookChoices(
     String key,
-    Map<String?, String> choices,
-    String? selected,
-  ) => Wrap(
+    Map<String, String> choices,
+    Object? selected, {
+    Future<bool> Function(String?)? before,
+  }) => Wrap(
     spacing: 8,
     children: [
-      for (final choice in choices.entries)
+      for (final choice in {null: t('跟随皮肤', 'Use skin'), ...choices}.entries)
         ChoiceChip(
           label: Text(choice.value),
           selected: selected == choice.key,
           onSelected: (choose) {
-            if (choose) guard(() => a.set(key, choice.key));
+            if (!choose) return;
+            guard(() async {
+              if (before != null && !await before(choice.key)) return;
+              await a.styleOption(key, choice.key);
+            });
           },
         ),
     ],
   );
 
-  Widget _vinylBackdrop(Song song) {
+  Widget _vinylBackdrop(Song song, PlayerLook look) {
+    final picture = a.pictureFor(look, song);
+    if (picture != null && picture.path != song.cover) {
+      return Opacity(
+        opacity: (1 - picture.crop.dim) * (1 - look.dim),
+        child: _Picture(path: picture.path, crop: picture.crop),
+      );
+    }
     final path = song.cover;
     if (path == null) {
       return DecoratedBox(
@@ -419,14 +506,14 @@ extension _Player on _Shell {
       child: Image.file(
         File(path),
         fit: BoxFit.cover,
-        opacity: const AlwaysStoppedAnimation(.25),
+        opacity: AlwaysStoppedAnimation(.25 * (1 - look.dim)),
         cacheWidth: 320,
         errorBuilder: (_, _, _) => ColoredBox(color: c.primarySoft),
       ),
     );
   }
 
-  Widget _vinylContent(Song song) {
+  Widget _vinylContent(Song song, PlayerLook look, {bool preview = false}) {
     final disc = LayoutBuilder(
       builder: (_, bounds) => Center(
         child: _Vinyl(
@@ -436,7 +523,21 @@ extension _Player on _Shell {
         ),
       ),
     );
-    final lines = _Lyrics(a, t('暂无歌词', 'No lyrics available'));
+    final lines = _Lyrics(
+      a,
+      t('暂无歌词', 'No lyrics available'),
+      scale: look.lyricScale,
+      accent: _accent(look),
+      onShare: preview ? null : (i) => shareLyrics(song, i),
+    );
+    if (preview) {
+      return Column(
+        children: [
+          Expanded(flex: 3, child: disc),
+          Expanded(flex: 2, child: lines),
+        ],
+      );
+    }
     return mobile
         ? PageView(children: [disc, lines])
         : Row(
@@ -453,11 +554,12 @@ extension _Player on _Shell {
     required bool scrubbing,
     required ValueChanged<bool> onScrub,
   }) {
-    final portrait = _playerLayout == PlayerLayout.portraitLyrics;
-    final colors = portrait ? PortraitPalette.colors(c) : c;
+    final look = a.playerLook;
+    final portrait = look.layout == PlayerLayout.portraitLyrics;
+    final colors = portrait ? PortraitPalette.colors(c, _accent(look)) : c;
     final appearance = icon(
       Icons.palette_outlined,
-      () => _playerAppearance(context),
+      () => _playerAppearance(context, song),
       t('播放外观', 'Player appearance'),
     );
     final page = Scaffold(
@@ -465,9 +567,13 @@ extension _Player on _Shell {
         fit: StackFit.expand,
         children: [
           if (portrait)
-            _PortraitBackdrop(path: song.cover, tint: c.coverAccent)
+            _PortraitBackdrop(
+              picture: a.pictureFor(look, song),
+              tint: _accent(look) ?? c.coverAccent,
+              dim: look.dim,
+            )
           else
-            _vinylBackdrop(song),
+            _vinylBackdrop(song, look),
           SafeArea(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -523,14 +629,22 @@ extension _Player on _Shell {
                           ? _PortraitLyrics(
                               key: ValueKey(song.key),
                               app: a,
-                              motion: !scrubbing && d.playing
-                                  ? _lyricMotion
-                                  : LyricMotion.still,
+                              look: look,
+                              still: scrubbing || !d.playing,
+                              onShare: (i) => shareLyrics(song, i),
                               colors: colors,
                               empty: t('暂无歌词', 'No lyrics available'),
                             )
-                          : _vinylContent(song),
+                          : _vinylContent(song, look),
                     ),
+                    if (a.settings['spectrum'] == true &&
+                        SpectrumAnalyzer.supports(song))
+                      _SpectrumBars(
+                        app: a,
+                        song: song,
+                        playing: d.playing && !scrubbing,
+                        color: colors.primary,
+                      ),
                     ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 650),
                       child: timeline(
@@ -659,11 +773,12 @@ class _Vinyl extends StatefulWidget {
 }
 
 class _VinylState extends State<_Vinyl> with WidgetsBindingObserver {
-  static const _period = Duration(milliseconds: 50);
   static const _revolution = Duration(seconds: 24);
   final _turns = ValueNotifier(0.0);
   late final spin = Animation<double>.fromValueListenable(_turns);
-  Timer? _pulse;
+  bool _spinning = false;
+  double _start = 0;
+  int _first = 0;
   bool _visible = false;
   bool _active = false;
 
@@ -677,18 +792,22 @@ class _VinylState extends State<_Vinyl> with WidgetsBindingObserver {
 
   void syncSpin() {
     if (!widget.playing || !_visible || !_active) {
-      _pulse?.cancel();
-      _pulse = null;
+      _spinning = false;
+      _beat.remove(_turn);
       return;
     }
-    if (_pulse != null) return;
-    // The label moves only 0.75 degrees in 50 ms. Don't schedule a frame
-    // on every display refresh. Timer.tick counts missed intervals too.
-    final start = _turns.value;
-    final steps = _revolution.inMilliseconds ~/ _period.inMilliseconds;
-    _pulse = Timer.periodic(_period, (timer) {
-      _turns.value = (start + (timer.tick % steps) / steps) % 1.0;
-    });
+    if (_spinning) return;
+    _spinning = true;
+    _start = _turns.value;
+    _first = _beat.tick;
+    _beat.add(_turn);
+  }
+
+  // The label moves only 0.75 degrees in 50 ms. Don't schedule a frame
+  // on every display refresh.
+  void _turn() {
+    final steps = _revolution.inMilliseconds ~/ _Beat.period.inMilliseconds;
+    _turns.value = (_start + ((_beat.tick - _first) % steps) / steps) % 1.0;
   }
 
   @override
@@ -715,7 +834,7 @@ class _VinylState extends State<_Vinyl> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _pulse?.cancel();
+    _beat.remove(_turn);
     _turns.dispose();
     super.dispose();
   }
@@ -807,7 +926,16 @@ class _VinylState extends State<_Vinyl> with WidgetsBindingObserver {
 class _Lyrics extends StatefulWidget {
   final Workspace app;
   final String empty;
-  const _Lyrics(this.app, this.empty);
+  final double scale;
+  final Color? accent;
+  final ValueChanged<int>? onShare;
+  const _Lyrics(
+    this.app,
+    this.empty, {
+    this.scale = 1,
+    this.accent,
+    this.onShare,
+  });
   @override
   State<_Lyrics> createState() => _LyricsState();
 }
@@ -823,7 +951,9 @@ class _LyricsState extends State<_Lyrics> {
 
   @override
   Widget build(BuildContext context) {
-    final a = widget.app, c = context.omni;
+    final a = widget.app,
+        c = context.omni.copyWith(primary: widget.accent),
+        extent = 80 * widget.scale;
     if (a.lyrics.isEmpty) return Center(child: Text(widget.empty));
     return LayoutBuilder(
       builder: (_, box) => ValueListenableBuilder(
@@ -836,7 +966,7 @@ class _LyricsState extends State<_Lyrics> {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (scroll.hasClients) {
                 scroll.animateTo(
-                  (idx * 80.0).clamp(0, scroll.position.maxScrollExtent),
+                  (idx * extent).clamp(0, scroll.position.maxScrollExtent),
                   duration: const Duration(milliseconds: 360),
                   curve: Curves.easeOut,
                 );
@@ -845,21 +975,24 @@ class _LyricsState extends State<_Lyrics> {
           }
           return ListView.builder(
             controller: scroll,
-            itemExtent: 80,
+            itemExtent: extent,
             padding: EdgeInsets.symmetric(
-              vertical: math.max(0, (box.maxHeight - 80) / 2),
+              vertical: math.max(0, (box.maxHeight - extent) / 2),
             ),
             itemCount: a.lyrics.length,
             itemBuilder: (_, i) {
               final l = a.lyrics[i], on = i == idx;
               return InkWell(
+                onLongPress: widget.onShare == null
+                    ? null
+                    : () => widget.onShare!(i),
                 onTap: () => a.deck.seek(
                   Duration(milliseconds: math.max(0, l.ms + a.lyricOffset)),
                 ),
                 child: Center(
                   child: AnimatedDefaultTextStyle(
                     style: TextStyle(
-                      fontSize: on ? 21 : 16,
+                      fontSize: (on ? 21 : 16) * widget.scale,
                       color: on ? c.primary : c.textSecondary,
                       fontWeight: on ? FontWeight.w700 : FontWeight.w400,
                     ),
@@ -882,7 +1015,7 @@ class _LyricsState extends State<_Lyrics> {
                           if (a.translation && l.translation.isNotEmpty)
                             TextSpan(
                               text: '\n${l.translation}',
-                              style: const TextStyle(fontSize: 13),
+                              style: TextStyle(fontSize: 13 * widget.scale),
                             ),
                         ],
                       ),

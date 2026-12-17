@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import '../../ui/theme/omni_colors.dart';
 import '../db/store.dart';
 import '../plugins/package.dart';
+import 'player_look.dart';
 
 enum PlayerLayout {
   vinyl,
@@ -43,12 +44,9 @@ class Skin {
     'wide' => 64,
     _ => 52,
   };
-  double get dim =>
-      ((data['background']?['dim'] as num?)?.toDouble() ?? 0.35).clamp(0, 1);
-  PlayerLayout get playerLayout =>
-      PlayerLayout.parse(data['player']?['layout']) ?? PlayerLayout.vinyl;
-  LyricMotion get lyricMotion =>
-      LyricMotion.parse(data['player']?['lyricMotion']) ?? LyricMotion.bounce;
+
+  /// The optional crop of the packaged picture.
+  Backdrop get crop => Backdrop.parse(data['background']);
 
   OmniColors palette(Brightness b) {
     final base = b == Brightness.dark ? OmniColors.dark : OmniColors.light;
@@ -115,15 +113,7 @@ class Skin {
         throw FormatException('skin.$key');
       }
     }
-    final player = data['player'] as Map?;
-    if (player?['layout'] != null &&
-        PlayerLayout.parse(player!['layout']) == null) {
-      throw const FormatException('skin.player.layout');
-    }
-    if (player?['lyricMotion'] != null &&
-        LyricMotion.parse(player!['lyricMotion']) == null) {
-      throw const FormatException('skin.player.lyricMotion');
-    }
+    if (data['player'] case final Map player) PlayerLook.validate(player);
     if (data['shape']?['radius'] != null && data['shape']['radius'] is! num) {
       throw const FormatException('skin.shape.radius');
     }
@@ -165,16 +155,25 @@ class Skin {
         48,
       );
       final cacheDir = p.join(p.dirname(root!), '.skin-cache');
-      final token = '$file:$blur';
-      final task = _preparing.putIfAbsent(
-        token,
-        () => _background(file, cacheDir, blur),
-      );
-      try {
-        background = await task;
-      } finally {
-        if (identical(_preparing[token], task)) _preparing.remove(token);
-      }
+      background = await prepareBackground(file, cacheDir, blur);
+    }
+  }
+
+  /// Decodes, limits and blurs a picture once. Returns the cached copy.
+  static Future<String> prepareBackground(
+    String file,
+    String cacheDir,
+    int blur,
+  ) async {
+    final token = '$file:$blur';
+    final task = _preparing.putIfAbsent(
+      token,
+      () => _background(file, cacheDir, blur),
+    );
+    try {
+      return await task;
+    } finally {
+      if (identical(_preparing[token], task)) _preparing.remove(token);
     }
   }
 
@@ -227,7 +226,28 @@ class Skin {
         return target.path;
       });
 
-  Future<void> export(String parent, String title) async {
+  Future<void> export(
+    String parent,
+    String title, {
+    Json? player,
+    bool fonts = true,
+    bool background = true,
+    ({File file, Backdrop crop})? replacement,
+  }) async {
+    final data = <String, dynamic>{...this.data};
+    if (player != null) data['player'] = player;
+    if (!fonts) data.remove('fonts');
+    if (!background) data.remove('background');
+    String? picture;
+    if (replacement != null) {
+      picture = 'background${p.extension(replacement.file.path)}';
+      data['background'] = {
+        ...replacement.crop.data
+          ..remove('file')
+          ..remove('home'),
+        'image': picture,
+      };
+    }
     final id = 'skin.${uid()}';
     final dir = await Directory(p.join(parent, id)).create();
     await File(p.join(dir.path, 'plugin.json')).writeAsString(
@@ -240,9 +260,12 @@ class Skin {
     );
     await File(p.join(dir.path, 'skin.json'))
         .writeAsString(const JsonEncoder.withIndent('  ').convert(data));
+    if (replacement != null) {
+      await replacement.file.copy(p.join(dir.path, picture!));
+    }
     if (root != null) {
       for (final name in {
-        data['background']?['image'],
+        if (replacement == null) data['background']?['image'],
         ...object(data['fonts'] ?? {}).values,
         ...object(data['icons'] ?? {}).values,
       }.whereType<String>()) {

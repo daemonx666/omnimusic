@@ -39,7 +39,8 @@ Uint8List _picture(Uint8List cover) {
   return b.takeBytes();
 }
 
-Uint8List _comments(Uint8List? input, Map<String, String> edits) {
+/// Rewrites a Vorbis comment block. A null value removes the field.
+Uint8List vorbisComments(Uint8List? input, Map<String, String?> edits) {
   final data = BytesBuilder(copy: false);
   int count = 0;
   void field(Uint8List value) {
@@ -88,7 +89,9 @@ Uint8List _comments(Uint8List? input, Map<String, String> edits) {
       field(bytes);
     }
   }
-  edits.forEach((key, value) => field(utf8.encode('$key=$value')));
+  edits.forEach((key, value) {
+    if (value != null) field(utf8.encode('$key=$value'));
+  });
   return (BytesBuilder(copy: false)
         ..add(_number(vendor.length))
         ..add(vendor)
@@ -141,7 +144,7 @@ void _flac(
     }
   }
   if (cover != null) block(6, _picture(cover));
-  block(4, _comments(tags, edits), last: true);
+  block(4, vorbisComments(tags, edits), last: true);
   _copy(input, output);
 }
 
@@ -206,7 +209,10 @@ void _ogg(
         (BytesBuilder(copy: false)
               ..add(Uint8List.sublistView(payload, 0, start))
               ..add(
-                _comments(Uint8List.sublistView(payload, start, end), edits),
+                vorbisComments(
+                  Uint8List.sublistView(payload, start, end),
+                  edits,
+                ),
               )
               ..add(opus ? const [] : const [1]))
             .takeBytes();

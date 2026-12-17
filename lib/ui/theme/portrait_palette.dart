@@ -20,6 +20,9 @@ abstract final class PortraitPalette {
     stops: [0, .23, .50, 1],
   );
 
+  static Color shade(double opacity) =>
+      Colors.black.withValues(alpha: opacity.clamp(0, 1));
+
   static const textShadow = Color(0xcc000000);
 
   static final statusBar = statusBarOn(_base);
@@ -30,8 +33,8 @@ abstract final class PortraitPalette {
     colors: [Color.lerp(_base, tint, .42)!, _base],
   );
 
-  static OmniColors colors(OmniColors skin) => skin.copyWith(
-    primary: Color.lerp(skin.coverAccent, Colors.white, .64),
+  static OmniColors colors(OmniColors skin, [Color? accent]) => skin.copyWith(
+    primary: Color.lerp(accent ?? skin.coverAccent, Colors.white, .64),
     onPrimary: const Color(0xff121217),
     text: Colors.white,
     textSecondary: const Color(0xffdedde2),
