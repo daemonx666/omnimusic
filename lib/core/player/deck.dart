@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 
 import '../db/store.dart';
+import 'equalizer.dart';
 
 enum Mode { normal, repeat, one, shuffle }
 
@@ -26,7 +27,16 @@ class Deck extends BaseAudioHandler {
   final events = ValueNotifier(0);
   final position = ValueNotifier(Duration.zero);
   final length = ValueNotifier(Duration.zero);
-  late final player = Player(
+
+  /// The decoder of the current track. A crossfade swaps it with [_spare].
+  Player get player => _player;
+  late Player _player = _create();
+  Player? _spare;
+
+  /// Lets tests redirect the output of every decoder.
+  @visibleForTesting
+  Future<void> Function(Player)? onCreate;
+  Player _create() => Player(
     configuration: const PlayerConfiguration(bufferSize: 4 * 1024 * 1024),
   );
   final tracks = <Song>[];
@@ -94,10 +104,16 @@ class Deck extends BaseAudioHandler {
   int? _tentativeHandoff;
   bool _handoffCrossed = false;
   int get actionVersion => _actions;
+  int _pending = 0;
   Future<void> _nativeTail = Future<void>.value();
   Future<void> _nativeOp(int epoch, Future<void> Function() work) {
+    _pending++;
     final next = _nativeTail.then((_) async {
-      if (epoch == _epoch && !_closed) await work();
+      try {
+        if (epoch == _epoch && !_closed) await work();
+      } finally {
+        _pending--;
+      }
     });
     _nativeTail = next.catchError((Object _) {});
     return next;
@@ -106,8 +122,16 @@ class Deck extends BaseAudioHandler {
   List<Song> Function()? radio;
   int fadeSeconds = 10;
   double get trackGain => gains[current?.key] ?? 0;
-  double get effectiveVolume =>
-      (volume * pow(10, trackGain / 20) * _sleepLevel).clamp(0, 100).toDouble();
+  double get effectiveVolume => _level(trackGain, _mix);
+
+  /// mpv applies the third power of its volume percentage, so a change in
+  /// decibels or amplitude has to enter as its cube root.
+  double _level(double gain, double mix) =>
+      (volume *
+              pow(pow(10, (gain + _headroom) / 20) * mix.clamp(0, 1), 1 / 3) *
+              _sleepLevel)
+          .clamp(0, 100)
+          .toDouble();
   Future<void> _audioLevel() async {
     if (loaded && playing) await player.setVolume(effectiveVolume);
   }
@@ -122,13 +146,249 @@ class Deck extends BaseAudioHandler {
   }
 
   Future<void> setNormalization(bool enabled) async {
-    await (player.platform as dynamic).setProperty(
-      'replaygain',
-      enabled ? 'track' : 'no',
-    );
     normalizeVolume = enabled;
+    for (final decoder in [player, ?_spare]) {
+      await _native(decoder, 'replaygain', enabled ? 'track' : 'no');
+    }
     await persist();
     events.value++;
+  }
+
+  static Future<void> _native(Player decoder, String name, String value) async {
+    await (decoder.platform as dynamic).setProperty(name, value);
+  }
+
+  static const rateRange = (.5, 3.0);
+  double rate = 1;
+
+  /// Changes the speed and keeps the pitch.
+  Future<void> setRate(double value) async {
+    if (!value.isFinite) return;
+    rate = value.clamp(rateRange.$1, rateRange.$2);
+    for (final decoder in [player, ?_spare]) {
+      await decoder.setRate(rate);
+    }
+    _publish();
+    await persist();
+  }
+
+  Equalizer equalizer = const Equalizer();
+  double _headroom = 0;
+  Future<void> setEqualizer(Equalizer value) async {
+    final changed = equalizer.filter != value.filter;
+    equalizer = value;
+    if (changed) {
+      final next = value.headroom, louder = next > _headroom;
+      _headroom = next;
+      // The new filter must never play before the level it needs.
+      if (!louder) await _audioLevel();
+      for (final decoder in [player, ?_spare]) {
+        await _native(decoder, 'af', value.filter);
+      }
+      if (louder) await _audioLevel();
+      if (value.active &&
+          await (player.platform as dynamic).getProperty('af') == '') {
+        equalizer = value.copyWith(on: false);
+        _headroom = 0;
+        await _audioLevel();
+        events.value++;
+        throw UnsupportedError('Equalizer');
+      }
+    }
+    events.value++;
+  }
+
+  /// Everything a decoder needs to sound like the one it replaces.
+  Future<void> _tune(Player decoder) async {
+    await _native(decoder, 'replaygain', normalizeVolume ? 'track' : 'no');
+    await _native(decoder, 'af', equalizer.filter);
+    await decoder.setRate(rate);
+  }
+
+  // Crossfade. The next local track is opened silently in the spare decoder
+  // and both play while their levels change. Album tracks that follow each
+  // other stay in one native playlist and remain gapless.
+  static const _prepareMs = 5000, _shortestFade = 400;
+  int crossfadeSeconds = 0;
+  double _mix = 1;
+  bool _fading = false, _preparing = false;
+  Timer? _mixTimer;
+  ({int from, int index, String key, int epoch, double fade})? _ready;
+  Future<void> _preparation = Future<void>.value();
+
+  Future<void> setCrossfade(int seconds) async {
+    final next = seconds.clamp(0, 12);
+    if (next == crossfadeSeconds) return;
+    final rebuild = (next == 0) != (crossfadeSeconds == 0);
+    crossfadeSeconds = next;
+    _ready = null;
+    if (rebuild && loaded && current != null) {
+      // The decoder already holds the following tracks, or lacks them.
+      await select(
+        index,
+        at: position.value,
+        autoplay: playing,
+        continuation: true,
+      );
+    }
+    if (next == 0) {
+      await _preparation;
+      await _spare?.stop();
+    }
+    events.value++;
+  }
+
+  static bool _continuous(Song a, Song b) {
+    final first = a.meta['track'], second = b.meta['track'];
+    return a.album.isNotEmpty &&
+        a.album == b.album &&
+        a.meta['albumArtist'] == b.meta['albumArtist'] &&
+        a.meta['disc'] == b.meta['disc'] &&
+        first is int &&
+        second is int &&
+        second == first + 1;
+  }
+
+  int? get _fadeTarget {
+    if (mode == Mode.one || tracks.length < 2) return null;
+    // The native playlist continues by itself.
+    if (index - _base + 1 < player.state.playlist.medias.length) return null;
+    if (mode == Mode.shuffle) {
+      return (index + 1 + Random().nextInt(tracks.length - 1)) % tracks.length;
+    }
+    if (index + 1 == tracks.length && mode == Mode.normal) return null;
+    return (index + 1) % tracks.length;
+  }
+
+  void _crossfade() {
+    if (crossfadeSeconds == 0 ||
+        _fading ||
+        _pending > 0 ||
+        !playing ||
+        !_advanced ||
+        stopAfterTrack ||
+        _finishing ||
+        current?.path == null ||
+        _tentativeHandoff == actionVersion) {
+      return;
+    }
+    final left = (length.value - position.value).inMilliseconds / rate;
+    if (left < _shortestFade || left > crossfadeSeconds * 1000 + _prepareMs) {
+      return;
+    }
+    final ready = _ready;
+    if (ready == null ||
+        ready.epoch != _epoch ||
+        ready.from != index ||
+        ready.index >= tracks.length ||
+        mode != Mode.shuffle && ready.index != _fadeTarget ||
+        tracks[ready.index].key != ready.key) {
+      _ready = null;
+      if (!_preparing) _preparation = _prepare();
+      return;
+    }
+    if (ready.fade > 0 && left <= ready.fade) _startFade(ready, left);
+  }
+
+  Future<void> _prepare() async {
+    final from = index, epoch = _epoch, target = _fadeTarget;
+    if (target == null) return;
+    final song = tracks[target];
+    bool valid() => !_closed && epoch == _epoch && from == index;
+    // Remember a track that cannot fade, or every position update retries it.
+    void settle(double fade) {
+      if (!valid()) return;
+      _ready = (
+        from: from,
+        index: target,
+        key: song.key,
+        epoch: epoch,
+        fade: fade,
+      );
+    }
+
+    final fade = [
+      crossfadeSeconds * 1000.0,
+      length.value.inMilliseconds / rate / 3,
+      song.ms / rate / 3,
+    ].reduce(min);
+    if (song.path == null || fade < _shortestFade) return settle(0);
+    _preparing = true;
+    try {
+      final first = await resolve(song);
+      final group = [first, ...?await _following(target, valid)];
+      if (!valid()) return;
+      final existing = _spare;
+      final spare = _spare = existing ?? _create();
+      if (existing == null) {
+        _listen(spare);
+        await onCreate?.call(spare);
+      }
+      await _tune(spare);
+      await spare.setVolume(0);
+      await spare.open(Playlist(group), play: false);
+      if (!valid() && !_fading) await spare.stop();
+      settle(fade);
+    } catch (e) {
+      settle(0);
+      if (valid()) error('Crossfade · ${e.runtimeType}');
+    } finally {
+      _preparing = false;
+    }
+  }
+
+  void _startFade(
+    ({int from, int index, String key, int epoch, double fade}) ready,
+    double left,
+  ) {
+    final leaving = player, gain = trackGain;
+    final fade = min(ready.fade, left);
+    _fading = true;
+    _ready = null;
+    _nativeAdvance?.cancel();
+    _clearProbe();
+    _player = _spare!;
+    _spare = leaving;
+    index = _base = ready.index;
+    _counted = false;
+    _advanced = false;
+    _startAt = Duration.zero;
+    _mix = 0;
+    position.value = Duration.zero;
+    final known = player.state.duration;
+    length.value = known > Duration.zero
+        ? known
+        : Duration(milliseconds: current!.ms);
+    final clock = Stopwatch();
+    unawaited(
+      _nativeOp(_epoch, () async {
+        await player.setVolume(0);
+        await player.play();
+        clock.start();
+        _publish();
+        _remember();
+      }).catchError((Object e) => error('Crossfade · ${e.runtimeType}')),
+    );
+    _mixTimer?.cancel();
+    _mixTimer = Timer.periodic(const Duration(milliseconds: 40), (_) {
+      // Equal power keeps the loudness steady between unrelated songs.
+      final t = min(1.0, clock.elapsedMilliseconds / fade);
+      _mix = sin(t * pi / 2);
+      unawaited(_audioLevel());
+      unawaited(leaving.setVolume(_level(gain, cos(t * pi / 2))));
+      if (t >= 1) unawaited(_endFade());
+    });
+  }
+
+  /// Leaves only the current decoder playing.
+  Future<void> _endFade() async {
+    _mixTimer?.cancel();
+    _mixTimer = null;
+    _mix = 1;
+    if (!_fading) return;
+    _fading = false;
+    await _spare?.stop();
+    await _audioLevel();
   }
 
   Future<void> scheduleSleep({
@@ -171,7 +431,7 @@ class Deck extends BaseAudioHandler {
     final delta =
         sleepUntil?.difference(DateTime.now()) ??
         (stopAfterTrack && length.value > Duration.zero
-            ? length.value - position.value
+            ? (length.value - position.value) * (1 / rate)
             : null);
     if (delta == null) return;
     if (sleepUntil != null && delta <= Duration.zero) {
@@ -260,13 +520,17 @@ class Deck extends BaseAudioHandler {
     final state = await db.read('app', 'playback');
     volume = (state['volume'] as num?)?.toDouble() ?? 85;
     mode = Mode.values[state['mode'] ?? 0];
-    if (state['normalize'] == true) {
-      try {
-        await (player.platform as dynamic).setProperty('replaygain', 'track');
-        normalizeVolume = true;
-      } catch (e) {
-        error(e.toString());
-      }
+    normalizeVolume = state['normalize'] == true;
+    final speed = state['rate'];
+    if (speed is num && speed.isFinite) {
+      rate = speed.toDouble().clamp(rateRange.$1, rateRange.$2);
+    }
+    _headroom = equalizer.headroom;
+    await onCreate?.call(player);
+    try {
+      await _tune(player);
+    } catch (e) {
+      error(e.toString());
     }
     await player.setVolume(volume);
     _listeners.addAll([
@@ -276,7 +540,48 @@ class Deck extends BaseAudioHandler {
       session.becomingNoisyEventStream.listen((_) {
         pause();
       }),
-      player.stream.playing.listen((p) {
+    ]);
+    _listen(player);
+    final separate = state['queueRecord'] == true;
+    final stored = separate ? await db.read('app', 'playbackQueue') : state;
+    final ids = List<String>.from(stored['queue'] ?? [])
+        .map(publicTrackKey)
+        .toList();
+    final originalIndex = (state['index'] as int? ?? 0).clamp(
+      0,
+      max(0, ids.length - 1),
+    );
+    final retained = ids
+        .asMap()
+        .entries
+        .where((e) => songs.containsKey(e.value))
+        .toList();
+    tracks.addAll(retained.map((e) => songs[e.value]!));
+    _publishQueue();
+    if (tracks.isNotEmpty) {
+      final matching = retained.indexWhere((e) => e.key == originalIndex);
+      final next = retained.indexWhere((e) => e.key > originalIndex);
+      index = matching >= 0
+          ? matching
+          : next >= 0
+          ? next
+          : tracks.length - 1;
+      position.value = Duration(
+        milliseconds: matching >= 0
+            ? max(0, (state['position'] as int? ?? 0))
+            : 0,
+      );
+      length.value = Duration(milliseconds: current!.ms);
+      _publish();
+    }
+  }
+
+  void _listen(Player decoder) {
+    // Only the decoder of the current track drives the queue.
+    bool idle() => !identical(decoder, player);
+    _listeners.addAll([
+      decoder.stream.playing.listen((p) {
+        if (idle()) return;
         // At EOF the decoder emits playing=false and completed=true together.
         // Let the completion handler publish the next load or a real pause.
         if (!p && player.state.completed) return;
@@ -288,13 +593,16 @@ class Deck extends BaseAudioHandler {
           }
         }
       }),
-      player.stream.duration.listen((d) {
+      decoder.stream.duration.listen((d) {
+        if (idle()) return;
         if (d > Duration.zero) length.value = d;
       }),
-      player.stream.error.listen((message) {
+      decoder.stream.error.listen((message) {
+        if (idle()) return;
         error(current?.path == null ? message : 'Local audio decoder error');
       }),
-      player.stream.position.listen((d) {
+      decoder.stream.position.listen((d) {
+        if (idle()) return;
         if (opening || !loaded || _closed) return;
         position.value = d;
         if (!_advanced && playing && d > _startAt) {
@@ -306,8 +614,10 @@ class Deck extends BaseAudioHandler {
           _lastSave = now();
           persist();
         }
+        _crossfade();
       }),
-      player.stream.playlist.listen((list) {
+      decoder.stream.playlist.listen((list) {
+        if (idle()) return;
         final next = _base + list.index;
         if (!opening &&
             loaded &&
@@ -330,7 +640,8 @@ class Deck extends BaseAudioHandler {
           _remember();
         }
       }),
-      player.stream.completed.listen((done) {
+      decoder.stream.completed.listen((done) {
+        if (idle()) return;
         _nativeAdvance?.cancel();
         if (done && !opening && loaded && !_closed) {
           if (_tentativeHandoff == actionVersion) {
@@ -371,38 +682,6 @@ class Deck extends BaseAudioHandler {
         }
       }),
     ]);
-    final separate = state['queueRecord'] == true;
-    final stored = separate ? await db.read('app', 'playbackQueue') : state;
-    final ids = List<String>.from(stored['queue'] ?? [])
-        .map(publicTrackKey)
-        .toList();
-    final originalIndex = (state['index'] as int? ?? 0).clamp(
-      0,
-      max(0, ids.length - 1),
-    );
-    final retained = ids
-        .asMap()
-        .entries
-        .where((e) => songs.containsKey(e.value))
-        .toList();
-    tracks.addAll(retained.map((e) => songs[e.value]!));
-    _publishQueue();
-    if (tracks.isNotEmpty) {
-      final matching = retained.indexWhere((e) => e.key == originalIndex);
-      final next = retained.indexWhere((e) => e.key > originalIndex);
-      index = matching >= 0
-          ? matching
-          : next >= 0
-          ? next
-          : tracks.length - 1;
-      position.value = Duration(
-        milliseconds: matching >= 0
-            ? max(0, (state['position'] as int? ?? 0))
-            : 0,
-      );
-      length.value = Duration(milliseconds: current!.ms);
-      _publish();
-    }
   }
 
   // Keep system media IPC bounded even when Play all contains thousands of
@@ -456,6 +735,7 @@ class Deck extends BaseAudioHandler {
       'mode': mode.index,
       'normalize': normalizeVolume,
       'volume': volume,
+      'rate': rate,
       'position': position.value.inMilliseconds,
     };
     final ids = separate && revision != _storedRevision
@@ -527,6 +807,7 @@ class Deck extends BaseAudioHandler {
             : AudioProcessingState.ready,
         playing: playing,
         updatePosition: position.value,
+        speed: rate,
         queueIndex: current == null ? null : index - _windowStart,
       ),
     );
@@ -609,7 +890,10 @@ class Deck extends BaseAudioHandler {
     length.value = Duration(milliseconds: current!.ms);
     _publish();
     try {
-      await _nativeOp(epoch, player.stop);
+      await _nativeOp(epoch, () async {
+        await _endFade();
+        await player.stop();
+      });
       if (epoch != _epoch) return;
       if (stillValid?.call() == false) return;
       final first = await resolve(tracks[i]);
@@ -622,31 +906,27 @@ class Deck extends BaseAudioHandler {
           mode == Mode.repeat &&
           _tentativeHandoff != actionVersion &&
           !stopAfterTrack &&
+          crossfadeSeconds == 0 &&
           at == Duration.zero &&
           tracks.length > 1 &&
           tracks.length <= 50 &&
           tracks.every((s) => s.path != null);
       final group = [at > Duration.zero ? first.copyWith(start: at) : first];
       if (!stopAfterTrack && mode != Mode.one && mode != Mode.shuffle) {
-        // Only preload a contiguous, readable run. A revoked MediaStore
-        // path may still exist. Giving the bad URL to mpv can skip the whole
-        // playlist or loop continuously without producing any sound.
         final checked = <String>{?tracks[i].path};
-        Future<bool> available(String path) async =>
-            !checked.add(path) || await _readable(path);
-        final batch = tracks.skip(i + 1).take(49).toList(growable: false);
-        for (final candidate in batch) {
-          final path = candidate.path;
-          if (path == null || !await available(path)) break;
-          if (_closed || epoch != _epoch) return;
-          group.add(Media(Uri.file(path).toString()));
-        }
+        final following = await _following(
+          i,
+          () => !_closed && epoch == _epoch,
+          checked,
+        );
+        if (following == null) return;
+        group.addAll(following);
         localLoop &= group.length == tracks.length - i;
         if (localLoop && i > 0) {
           final head = <Media>[];
           for (final candidate in tracks.take(i).toList(growable: false)) {
             final path = candidate.path!;
-            if (!await available(path)) {
+            if (!checked.add(path) ? false : !await _readable(path)) {
               localLoop = false;
               break;
             }
@@ -698,6 +978,38 @@ class Deck extends BaseAudioHandler {
         await persist();
       }
     }
+  }
+
+  /// The local tracks the decoder may play right after [i] without a gap.
+  /// Null means the request is no longer [valid].
+  ///
+  /// Only preload a contiguous, readable run. A revoked MediaStore path may
+  /// still exist. Giving the bad URL to mpv can skip the whole playlist or
+  /// loop continuously without producing any sound.
+  Future<List<Media>?> _following(
+    int i,
+    bool Function() valid, [
+    Set<String>? readable,
+  ]) async {
+    final group = <Media>[];
+    if (stopAfterTrack || mode == Mode.one || mode == Mode.shuffle) {
+      return group;
+    }
+    final checked = readable ?? {};
+    var previous = tracks[i];
+    final batch = tracks.skip(i + 1).take(49).toList(growable: false);
+    for (final candidate in batch) {
+      final path = candidate.path;
+      if (path == null ||
+          crossfadeSeconds > 0 && !_continuous(previous, candidate) ||
+          checked.add(path) && !await _readable(path)) {
+        break;
+      }
+      if (!valid()) return null;
+      group.add(Media(Uri.file(path).toString()));
+      previous = candidate;
+    }
+    return group;
   }
 
   /// Acknowledge only after the decoder advances. Do not overwrite commands
@@ -889,6 +1201,16 @@ class Deck extends BaseAudioHandler {
 
   Future<void> _fade(bool up) async {
     final epoch = _epoch;
+    // A command during a crossfade belongs to the new track.
+    if (!up && _fading) {
+      _mixTimer?.cancel();
+      final leaving = _spare!, from = leaving.state.volume;
+      for (int i = 4; i >= 0; i--) {
+        await leaving.setVolume(from * i / 5);
+        await Future<void>.delayed(const Duration(milliseconds: 8));
+      }
+      await _endFade();
+    }
     for (int i = 1; i <= 5 && epoch == _epoch; i++) {
       await player.setVolume(effectiveVolume * (up ? i : 5 - i) / 5);
       await Future<void>.delayed(const Duration(milliseconds: 12));
@@ -967,6 +1289,7 @@ class Deck extends BaseAudioHandler {
     await _nativeOp(epoch, () async {
       if (playing) await _fade(false);
       if (epoch != _epoch) return;
+      await _endFade();
       if (cancelling) {
         await player.stop();
       } else {
@@ -1040,6 +1363,7 @@ class Deck extends BaseAudioHandler {
     loaded = false;
     final epoch = _epoch;
     await _nativeOp(epoch, () async {
+      await _endFade();
       await player.stop();
       if (epoch == _epoch) await session.setActive(false);
     });
@@ -1059,13 +1383,16 @@ class Deck extends BaseAudioHandler {
     _clearProbe();
     _sleepTimer?.cancel();
     _nativeAdvance?.cancel();
+    _mixTimer?.cancel();
     ++_epoch;
     for (final s in _listeners) {
       await s.cancel();
     }
     await persist();
     await _nativeTail;
+    await _preparation;
     await player.dispose();
+    await _spare?.dispose();
   }
 }
 

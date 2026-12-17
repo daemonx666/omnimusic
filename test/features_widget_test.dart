@@ -218,6 +218,13 @@ void main() {
         expect(turn.value, paused);
         await tap(find.byTooltip('播放与歌词'));
         expect(find.text('睡眠定时'), findsOneWidget);
+        // The menu scrolls on short windows.
+        await tester.scrollUntilVisible(
+          find.textContaining('歌词偏移'),
+          80,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.pumpAndSettle();
         await tap(find.textContaining('歌词偏移'));
         expect(find.text('提前 0.1 秒'), findsOneWidget);
         await tap(find.text('取消'));

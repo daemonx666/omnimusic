@@ -85,7 +85,10 @@ class _SpectrumBarsState extends State<_SpectrumBars>
     if (data == null) return;
     final drift = _since.elapsed;
     data.read(
-      _position + (drift < const Duration(seconds: 1) ? drift : Duration.zero),
+      _position +
+          (drift < const Duration(seconds: 1)
+              ? drift * a.deck.rate
+              : Duration.zero),
       _sample,
     );
     _levels.follow(_sample);

@@ -243,14 +243,15 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 250));
     await deck.setTrackGain(-6);
     await deck.setNormalization(true);
-    expect(deck.effectiveVolume, closeTo(42.6, 0.4));
+    // mpv cubes its volume, so half the amplitude is 79% of the number.
+    expect(deck.effectiveVolume, closeTo(67.5, 0.4));
     await deck.pause();
     await deck.play();
     await Future<void>.delayed(const Duration(milliseconds: 180));
     expect(deck.counts[songs[1].key], 1);
     await deck.scheduleSleep(after: const Duration(milliseconds: 750), fade: 1);
     await Future<void>.delayed(const Duration(milliseconds: 500));
-    expect(deck.effectiveVolume, lessThan(41));
+    expect(deck.effectiveVolume, lessThan(60));
     await Future<void>.delayed(const Duration(milliseconds: 650));
     expect(deck.playing, isFalse);
     expect(deck.sleepUntil, isNull);
@@ -442,7 +443,15 @@ void main() {
       final files = ['dawn', 'tide', 'tram'];
       final tracks = [
         for (final f in files)
-          Song('l:$f', f, path: File('assets/studio/$f.mp3').absolute.path),
+          Song(
+            'l:$f',
+            f,
+            // A device has no project folder. Copy the files next to the
+            // other samples there.
+            path: File('assets/studio/$f.mp3').existsSync()
+                ? File('assets/studio/$f.mp3').absolute.path
+                : '$folder/$f.mp3',
+          ),
       ];
       for (final track in tracks) {
         await db.saveTrack(track);

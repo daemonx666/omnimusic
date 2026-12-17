@@ -66,6 +66,11 @@ extension Listening on Workspace {
     });
   }
 
+  Future<void> setEqualizer(Equalizer value, {bool save = true}) async {
+    await deck.setEqualizer(value);
+    if (save) await set('equalizer', value.data);
+  }
+
   Future<void> displayOption(String option, bool enabled) async {
     await set(option, enabled);
     _displayLyrics();

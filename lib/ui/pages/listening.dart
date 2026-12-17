@@ -35,6 +35,35 @@ extension _ListeningControls on _Shell {
       for (final n in [0, 5, 10, 20, 30, 60])
         n: n == 0 ? t('关闭', 'Off') : t('$n 秒', '$n s'),
     }, 10),
+    ListTile(
+      leading: const Icon(Icons.equalizer_rounded),
+      title: Text(t('均衡器', 'Equalizer')),
+      subtitle: Text(
+        d.equalizer.on
+            ? curveName(d.equalizer) ?? t('自定义', 'Custom')
+            : t('关闭', 'Off'),
+      ),
+      onTap: equalizerPage,
+    ),
+    ListTile(
+      title: text(t('播放速度', 'Playback speed')),
+      trailing: text(rateLabel(d.rate), color: c.primary),
+      onTap: rateOptions,
+    ),
+    picker(t('歌曲间淡入淡出', 'Crossfade'), 'crossfade', {
+      for (final n in [0, 2, 4, 6, 8, 12])
+        n: n == 0 ? t('关闭', 'Off') : t('$n 秒', '$n s'),
+    }, 0),
+    Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Text(
+        t(
+          '仅用于本地歌曲。同一专辑的连续曲目保持无缝播放。',
+          'Local tracks only. Consecutive album tracks stay gapless.',
+        ),
+        style: TextStyle(color: c.textSecondary, fontSize: 12),
+      ),
+    ),
     SwitchListTile(
       title: Text(t('逐曲音量校正', 'Track normalization')),
       subtitle: Text(
@@ -140,6 +169,9 @@ extension _ListeningControls on _Shell {
           : d.remaining.value != null
           ? '${t("定时", "Timer")} · ${timeLabel(d.remaining.value!.inMilliseconds)}'
           : t('睡眠定时', 'Sleep timer'),
+      'rate': '${t('播放速度', 'Speed')} · ${rateLabel(d.rate)}',
+      'equalizer':
+          '${t('均衡器', 'Equalizer')} · ${d.equalizer.on ? curveName(d.equalizer) ?? t('自定义', 'Custom') : t('关闭', 'Off')}',
       'gain': t('逐曲音量校正', 'Track gain'),
       'lyrics': t('匹配歌词', 'Match lyrics'),
       'offset': '${t("歌词偏移", "Lyric offset")} · ${a.lyricOffset} ms',
@@ -159,6 +191,10 @@ extension _ListeningControls on _Shell {
     switch (action) {
       case 'timer':
         await sleepOptions();
+      case 'rate':
+        await rateOptions();
+      case 'equalizer':
+        await equalizerPage();
       case 'gain':
         await gainControl();
       case 'lyrics':

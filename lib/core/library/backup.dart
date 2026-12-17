@@ -43,6 +43,8 @@ class LibraryBackup {
     'playerStyle',
     'backdrop',
     'spectrum',
+    'crossfade',
+    'equalizer',
   };
   static const _buckets = {'lyricBinding', 'lyricTiming', 'gain'};
   static final _key = RegExp(r'^(l:|p:[a-z0-9_.-]+:).+$');
@@ -281,7 +283,8 @@ class LibraryBackup {
               'parallel' => value is int && value > 0 && value <= 16,
               'fadeSeconds' => value is int && value >= 0 && value <= 600,
               'listOrder' => value is List && value.every(text),
-              'playerStyle' => value is Map,
+              'crossfade' => value is int && value >= 0 && value <= 12,
+              'playerStyle' || 'equalizer' => value is Map,
               'backdrop' =>
                 value is Map &&
                     (value['file'] == null ||

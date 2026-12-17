@@ -18,6 +18,7 @@ extension _Settings on _Shell {
         if (key == 'cacheMB') await a.downloads.trim(v * 1048576);
         if (key == 'parallel') a.downloads.pump();
         if (key == 'fadeSeconds') d.fadeSeconds = v;
+        if (key == 'crossfade') await guard(() => d.setCrossfade(v));
       },
     );
   }

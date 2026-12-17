@@ -61,6 +61,12 @@ extension Backups on Workspace {
       backdropImage = null;
       await db.put('app', 'settings', settings);
       plugins.language = lang;
+      if (backup.settings.containsKey('crossfade')) {
+        await deck.setCrossfade(settings['crossfade']);
+      }
+      if (backup.settings.containsKey('equalizer')) {
+        await deck.setEqualizer(Equalizer.parse(settings['equalizer']));
+      }
     }
     await loadLooks();
     await reload();

@@ -25,6 +25,7 @@ import 'core/servers/personal.dart';
 import 'core/library/scanner.dart';
 import 'core/library/tag_edit.dart';
 import 'core/player/deck.dart';
+import 'core/player/equalizer.dart';
 import 'core/player/spectrum.dart';
 import 'core/plugins/plugins.dart';
 import 'core/plugins/package.dart';
@@ -333,6 +334,11 @@ class Workspace extends ChangeNotifier {
     deck.onLocalUnavailable = (song) {
       if (!_disposed) unawaited(reportUnavailable(song));
     };
+    deck.crossfadeSeconds = switch (settings['crossfade']) {
+      final int seconds => seconds.clamp(0, 12),
+      _ => 0,
+    };
+    deck.equalizer = Equalizer.parse(settings['equalizer']);
     await deck.init(songs);
     lan.onShareRevoked = (id) async {
       if (!_disposed && await deck.revokeShared(id) && !_disposed) {

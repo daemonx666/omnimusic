@@ -13,6 +13,7 @@ import 'package:omnimusic/core/library/backup.dart';
 import 'package:omnimusic/core/library/lyrics.dart';
 import 'package:omnimusic/core/library/scanner.dart';
 import 'package:omnimusic/core/player/deck.dart';
+import 'package:omnimusic/core/player/equalizer.dart';
 import 'package:omnimusic/core/plugins/plugins.dart';
 import 'package:omnimusic/core/sync/journal.dart';
 import 'package:omnimusic/core/transfer/lan.dart';
@@ -55,6 +56,17 @@ class _Picker extends FilePicker {
   ]);
 }
 
+/// Keeps the sound controls without a native decoder.
+class _Deck extends Deck {
+  _Deck(super.db, super.resolve, super.error);
+  @override
+  Future<void> setRate(double value) async => rate = value;
+  @override
+  Future<void> setEqualizer(Equalizer value) async => equalizer = value;
+  @override
+  Future<void> setCrossfade(int seconds) async => crossfadeSeconds = seconds;
+}
+
 void main() {
   // Each test uses its own database.
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -87,7 +99,7 @@ void main() {
         'roots': ['${dir.path}/music'],
       });
       app.plugins = Plugins(app.db, app.home, app.changed, (_) {}, app.log);
-      app.deck = Deck(app.db, localFile, app.log);
+      app.deck = _Deck(app.db, localFile, app.log);
       app.journal = Journal(app.db, 'local');
       app.scanner = Scanner(app.db, '${dir.path}/covers');
       app.lan = Lan(
@@ -176,6 +188,40 @@ void main() {
   }
 
   for (final size in const [Size(1280, 720), Size(390, 844), Size(320, 640)]) {
+    testWidgets('equalizer and speed at $size', (tester) async {
+      final app = await start(tester, size);
+      await tap(tester, find.text(app.deck.current!.title).last);
+      await tap(tester, find.byTooltip('播放与歌词'));
+      await tap(tester, find.textContaining('播放速度'));
+      await tap(tester, find.text('1.5×'));
+      expect(app.deck.rate, 1.5);
+      await tap(tester, find.byTooltip('播放与歌词'));
+      await tap(tester, find.textContaining('均衡器'));
+      expect(app.deck.equalizer.on, isFalse);
+      await tap(tester, find.text('低音增强'));
+      await settle(tester, () => app.settings.containsKey('equalizer'));
+      expect(app.deck.equalizer.gains, Equalizer.presets['bass']);
+      // A vertical slider: drag the highest band up.
+      await tester.ensureVisible(find.byType(Slider).last);
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(Slider).last, const Offset(0, -60));
+      await settle(
+        tester,
+        () => (app.settings['equalizer']['gains'] as List).last > 0,
+      );
+      expect(app.deck.equalizer.gains.first, 6);
+      await reach(tester, find.text('存为预设'), find.byType(ListView).last);
+      await tap(tester, find.text('存为预设'));
+      await tester.enterText(find.byType(TextField).last, '车里');
+      await tap(tester, find.text('确定'));
+      await settle(tester, () => app.deck.equalizer.saved.isNotEmpty);
+      expect(app.deck.equalizer.saved.keys, ['车里']);
+      await tap(tester, find.text('归零'));
+      expect(app.deck.equalizer.active, isFalse);
+      expect(app.deck.equalizer.saved.keys, ['车里']);
+      await stop(tester, app);
+    });
+
     testWidgets('look editor and lyric picture at $size', (tester) async {
       final app = await start(tester, size);
       await tap(tester, find.text(app.deck.current!.title).last);
