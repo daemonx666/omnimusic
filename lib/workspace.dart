@@ -73,6 +73,11 @@ class Workspace extends ChangeNotifier {
   bool get translation => settings['translation'] != false;
   bool get desktopLyrics => settings['desktopLyrics'] == true;
   bool get desktop => Platform.isMacOS || Platform.isWindows;
+
+  /// Lyric clips need the Android media encoder.
+  @visibleForTesting
+  static bool clipOverride = false;
+  bool get lyricClips => Platform.isAndroid || clipOverride;
   int get lyricTime => deck.position.value.inMilliseconds - lyricOffset;
   late final Scanner scanner;
   late final Journal journal;

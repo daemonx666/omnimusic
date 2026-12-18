@@ -310,7 +310,28 @@ class _LyricShareState extends State<_LyricShare> {
       ],
     );
     return Scaffold(
-      appBar: AppBar(title: Text(t('歌词分享图', 'Share lyrics'))),
+      appBar: AppBar(
+        title: Text(t('歌词分享图', 'Share lyrics')),
+        actions: [
+          if (s.a.lyricClips && widget.song.path != null)
+            TextButton.icon(
+              onPressed: () => Navigator.pushReplacement<void, void>(
+                context,
+                MaterialPageRoute(
+                  fullscreenDialog: true,
+                  builder: (_) => _LyricClip(
+                    shell: s,
+                    song: widget.song,
+                    lines: widget.lines,
+                    start: start,
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.movie_creation_outlined),
+              label: Text(t('做成短片', 'Make a clip')),
+            ),
+        ],
+      ),
       body: SafeArea(
         child: _EditorPanes(preview: preview, controls: controls),
       ),

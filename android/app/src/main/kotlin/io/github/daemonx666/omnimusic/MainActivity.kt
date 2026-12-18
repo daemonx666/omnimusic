@@ -14,6 +14,7 @@ import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.util.concurrent.Executors
 
 // The Flutter engine can outlive an Activity, including across rotation.
 private object PlatformState {
@@ -22,6 +23,9 @@ private object PlatformState {
     var treeReadOnly = false
     var writeResult: MethodChannel.Result? = null
     val exportLock = Any()
+    // One clip at a time, encoded away from the main thread.
+    val clipWorker = Executors.newSingleThreadExecutor()
+    var clip: ClipEncoder? = null
 }
 
 class MainActivity : AudioServiceActivity() {
@@ -138,6 +142,53 @@ class MainActivity : AudioServiceActivity() {
                                         startIntentSenderForResult(request.intentSender, WRITE_MEDIA, null, 0, 0, 0)
                                     } catch (e: Exception) { PlatformState.writeResult = null; throw e }
                                 }
+                            }
+                        }
+                    }
+                    "clipStart", "clipFrame", "clipFinish", "clipCancel" -> {
+                        val method = call.method
+                        val args = call.arguments
+                        PlatformState.clipWorker.execute {
+                            try {
+                                val value: Any? = when (method) {
+                                    "clipStart" -> {
+                                        val a = args as Map<*, *>
+                                        PlatformState.clip?.close()
+                                        PlatformState.clip = null
+                                        val encoder = ClipEncoder(a["out"] as String, a["width"] as Int,
+                                            a["height"] as Int, a["fps"] as Int)
+                                        try {
+                                            encoder.audio(a["path"] as String, (a["start"] as Number).toLong() * 1000,
+                                                (a["end"] as Number).toLong() * 1000)
+                                        } catch (e: Exception) {
+                                            encoder.close()
+                                            throw e
+                                        }
+                                        PlatformState.clip = encoder
+                                        null
+                                    }
+                                    "clipFrame" -> {
+                                        (PlatformState.clip ?: error("No clip")).frame(args as ByteArray)
+                                        null
+                                    }
+                                    "clipFinish" -> {
+                                        val encoder = PlatformState.clip ?: error("No clip")
+                                        PlatformState.clip = null
+                                        try { encoder.finish() } catch (e: Exception) { encoder.close(); throw e }
+                                    }
+                                    else -> {
+                                        PlatformState.clip?.close()
+                                        PlatformState.clip = null
+                                        null
+                                    }
+                                }
+                                runOnUiThread { result.success(value) }
+                            } catch (e: Exception) {
+                                if (method != "clipCancel") {
+                                    PlatformState.clip?.close()
+                                    PlatformState.clip = null
+                                }
+                                runOnUiThread { result.error("clip", e.message ?: e.javaClass.simpleName, null) }
                             }
                         }
                     }

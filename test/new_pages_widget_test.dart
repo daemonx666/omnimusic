@@ -308,6 +308,83 @@ void main() {
       await stop(tester, app);
     });
 
+    testWidgets('lyric clip frames and audio range at $size', (tester) async {
+      Workspace.clipOverride = true;
+      addTearDown(() => Workspace.clipOverride = false);
+      final calls = <String>[];
+      Map<Object?, Object?>? started;
+      var frames = 0, wrongSize = 0;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const channel = MethodChannel('omni/platform');
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        switch (call.method) {
+          case 'clipStart':
+            started = call.arguments as Map<Object?, Object?>;
+          case 'clipFrame':
+            frames++;
+            if ((call.arguments as Uint8List).length != 720 * 1280 * 4) {
+              wrongSize++;
+            }
+          case 'clipFinish':
+            final out = File(started!['out'] as String)
+              ..writeAsBytesSync([0, 0, 0, 24]);
+            return out.path;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      messenger.setMockMethodCallHandler(
+        paths,
+        (_) async => (Directory('${dir.path}/tmp')..createSync()).path,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+      final app = await start(tester, size);
+      app.settings['playerStyle'] = {'layout': 'portraitLyrics'};
+      await tap(tester, find.text(app.deck.current!.title).last);
+      await tester.longPress(find.text('第一行歌词').last);
+      await tester.pumpAndSettle();
+      for (int i = 0; i < 3; i++) {
+        await tap(tester, find.byTooltip('下一句'));
+      }
+      expect(find.text('第四行歌词'), findsWidgets);
+      await tap(tester, find.text('做成短片'));
+      expect(find.text('歌词短片'), findsOneWidget);
+      expect(find.text('5.1 秒'), findsOneWidget);
+      // Starting one line earlier makes the clip longer.
+      await tap(tester, find.byTooltip('上一句').first);
+      expect(find.text('7.1 秒'), findsOneWidget);
+      await tap(tester, find.byTooltip('下一句').first);
+      await reach(tester, find.text('生成短片'), find.byType(ListView).last);
+      await tap(tester, find.text('生成短片'));
+      for (int i = 0; i < 600 && !calls.contains('clipFinish'); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(started, {
+        'path': app.deck.current!.path,
+        'out': started!['out'],
+        'width': 720,
+        'height': 1280,
+        'fps': 24,
+        'start': 6000 - 300,
+        'end': 6000 + 4000 + 800,
+      });
+      expect(frames, (5100 * 24 / 1000).ceil());
+      expect(wrongSize, 0);
+      expect(calls.last, 'clipFinish');
+      expect(calls, isNot(contains('clipCancel')));
+      await reach(tester, find.text('分享'), find.byType(ListView).last);
+      await tap(tester, find.text('保存'));
+      await settle(tester, () => picker.saved != null);
+      expect(picker.saved, [0, 0, 0, 24]);
+      await stop(tester, app);
+    });
+
     testWidgets('look editor and lyric picture at $size', (tester) async {
       final app = await start(tester, size);
       await tap(tester, find.text(app.deck.current!.title).last);
