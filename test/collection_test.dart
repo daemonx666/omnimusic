@@ -203,6 +203,47 @@ void main() {
     expect((await db.library()).length, 3);
   });
 
+  test('smart rules combine genre, years and folder', () {
+    Song song(String id, String path, int? year, List<String> genres) =>
+        Song('l:$id', id, path: path, meta: {'year': ?year, 'genres': genres});
+    final songs = [
+      song('a', '/m/Jazz/Old/a.flac', 1965, ['Jazz']),
+      song('b', '/m/Jazz/b.flac', 1999, ['jazz', 'Fusion']),
+      song('c', '/m/Jazzy/c.flac', 1980, ['Jazz']),
+      song('d', r'C:\m\Jazz\d.mp3', 1975, ['Jazz']),
+      song('e', '/m/Jazz/e.flac', null, ['Jazz']),
+    ];
+    List<String> pick(SmartRule rule) =>
+        rule.select(songs, {}, {}).map((s) => s.title).toList();
+    expect(pick(const SmartRule(name: 'x', genre: 'JAZZ')), [
+      'a',
+      'b',
+      'c',
+      'd',
+      'e',
+    ]);
+    expect(pick(const SmartRule(name: 'x', yearFrom: 1970, yearTo: 1990)), [
+      'c',
+      'd',
+    ]);
+    expect(pick(const SmartRule(name: 'x', folder: '/m/Jazz')), [
+      'a',
+      'b',
+      'e',
+    ]);
+    expect(pick(const SmartRule(name: 'x', folder: 'C:/m/Jazz')), ['d']);
+    const all = SmartRule(
+      name: 'x',
+      genre: 'jazz',
+      folder: '/m/Jazz',
+      yearTo: 1970,
+    );
+    expect(pick(all), ['a']);
+    expect(SmartRule.parse(all.data).data, all.data);
+    // Older rules and bad values still load.
+    expect(SmartRule.parse({'name': 'y', 'yearFrom': 'x'}).yearFrom, 0);
+  });
+
   test('source replacement preserves order and can be reversed without leaking paths', () async {
     final db = Store.memory();
     addTearDown(db.close);

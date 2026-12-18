@@ -149,11 +149,25 @@ class _PortraitLyrics extends StatelessWidget {
             for (final word in line.words)
               TextSpan(
                 text: word['text'],
-                style: TextStyle(
-                  color: ms >= word['start']
-                      ? colors.primary
-                      : colors.text.withValues(alpha: .72),
-                ),
+                style: ms >= word['start']
+                    ? TextStyle(
+                        color: colors.primary,
+                        // A span's shadows replace the line's, so keep both.
+                        shadows: [
+                          const Shadow(
+                            color: PortraitPalette.textShadow,
+                            blurRadius: 16,
+                          ),
+                          if (app.skin.glow > 0)
+                            Shadow(
+                              color: colors.primary.withValues(
+                                alpha: .7 * app.skin.glow,
+                              ),
+                              blurRadius: 22 * app.skin.glow,
+                            ),
+                        ],
+                      )
+                    : TextStyle(color: colors.text.withValues(alpha: .72)),
               ),
           ],
         ),

@@ -31,6 +31,7 @@ import '../core/library/collection.dart';
 import '../core/library/health.dart';
 import '../core/library/lyrics.dart';
 import '../core/library/lyric_clip.dart';
+import '../core/library/migration.dart';
 import '../core/library/playlist_import.dart';
 import '../core/servers/personal.dart';
 import '../core/player/deck.dart';
@@ -39,6 +40,7 @@ import '../core/player/spectrum.dart';
 import '../core/plugins/package.dart';
 import '../core/plugins/presets.dart';
 import '../core/plugins/source_list.dart' as source_list;
+import '../core/skins/builtin.dart';
 import '../core/skins/player_look.dart';
 import '../core/skins/skin.dart';
 import '../core/sync/journal.dart';
@@ -57,6 +59,7 @@ part 'pages/spectrum.dart';
 part 'pages/looks.dart';
 part 'pages/equalizer.dart';
 part 'pages/playlist_import.dart';
+part 'pages/migration.dart';
 part 'pages/tag_editor.dart';
 part 'pages/mini_player.dart';
 part 'pages/backup.dart';
@@ -107,6 +110,7 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
   final collections = <String, List<Json>>{};
   String searchKind = 'tracks';
   ({String list, String item, Song original})? rematching;
+  ({String key, Duration at})? _loopStart;
   Object? dailyKey;
   Object? _libraryVersion;
   String? localPhrase;
@@ -359,9 +363,10 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
         false;
   }
 
-  Future<String?> pickDirectory() => Platform.isMacOS || Platform.isIOS
-      ? platform.invokeMethod<String>('pickDirectory')
-      : FilePicker.platform.getDirectoryPath();
+  Future<String?> pickDirectory([String? start]) =>
+      Platform.isMacOS || Platform.isIOS
+      ? platform.invokeMethod<String>('pickDirectory', start)
+      : FilePicker.platform.getDirectoryPath(initialDirectory: start);
   Future<String?> ask(String label, [String initial = '']) async {
     String value = initial;
     return showDialog<String>(
@@ -447,7 +452,9 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
         Expanded(
           child: Text(
             title,
-            style: Theme.of(context).textTheme.headlineSmall,
+            style: a.skin.largeTitles
+                ? Theme.of(context).textTheme.headlineMedium
+                : Theme.of(context).textTheme.headlineSmall,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
@@ -456,6 +463,118 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
       ],
     ),
   );
+
+  /// A panel in the skin's material: frosted glass, or a plain surface.
+  Widget panel({
+    required Widget child,
+    double radius = 0,
+    EdgeInsetsGeometry margin = EdgeInsets.zero,
+    bool edge = true,
+  }) {
+    final skin = a.skin, shape = BorderRadius.circular(radius);
+    final border = edge
+        ? Border.all(color: c.border, width: skin.glass ? 1 : .5)
+        : null;
+    Widget box = DecoratedBox(
+      decoration: BoxDecoration(
+        // Glass lets the page show through. Menus and dialogs keep the
+        // opaque surface colour, so only panels are translucent.
+        color: skin.glass
+            ? c.text.withValues(alpha: .08)
+            : c.surface.withValues(alpha: .92),
+        borderRadius: shape,
+        border: radius == 0 ? Border(top: BorderSide(color: c.border)) : border,
+        boxShadow: skin.glass && radius > 0
+            ? [
+                BoxShadow(
+                  color: c.shadow,
+                  blurRadius: 30,
+                  offset: const Offset(0, 12),
+                ),
+              ]
+            : null,
+      ),
+      child: child,
+    );
+    if (skin.blur > 0) {
+      box = ClipRRect(
+        borderRadius: shape,
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: skin.blur, sigmaY: skin.blur),
+          child: box,
+        ),
+      );
+    }
+    return Padding(padding: margin, child: box);
+  }
+
+  /// Which of the four main pages the current page belongs to.
+  int get tab => page == 0
+      ? 0
+      : page == 1
+      ? 1
+      : page == 8 || page == 9
+      ? 3
+      : 2;
+
+  /// The four main pages, at the bottom of a phone screen.
+  Widget tabBar() {
+    final floating = a.skin.floatingTabs;
+    return panel(
+      radius: floating ? 32 : 0,
+      margin: floating
+          ? const EdgeInsets.fromLTRB(16, 6, 16, 12)
+          : EdgeInsets.zero,
+      child: SizedBox(
+        height: floating ? 64 : 62,
+        child: Padding(
+          padding: EdgeInsets.all(floating ? 6 : 4),
+          child: Row(
+            children: [
+              for (final (k, i) in [0, 1, 2, 8].indexed)
+                Expanded(
+                  child: Semantics(
+                    selected: tab == k,
+                    button: true,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(26),
+                      onTap: () => go(i),
+                      child: Ink(
+                        decoration: BoxDecoration(
+                          color: tab == k && floating ? c.primarySoft : null,
+                          borderRadius: BorderRadius.circular(26),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              nav[i].$1,
+                              size: 24,
+                              color: tab == k ? c.primary : c.textSecondary,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              nav[i].$2,
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: tab == k ? c.primary : c.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget section(String title) => Padding(
     padding: const EdgeInsets.only(top: 20, bottom: 10),
     child: text(title, size: 16, bold: true),
@@ -655,13 +774,6 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
       daily = const [];
     }
     final phone = mobile;
-    final tab = page == 0
-        ? 0
-        : page == 1
-        ? 1
-        : page == 8 || page == 9
-        ? 3
-        : 2;
     final inner = Column(
       children: [
         if (!phone)
@@ -729,7 +841,13 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
                 : SafeArea(
                     child: _Framed(
                       backdrop: bg == null
-                          ? null
+                          ? (a.skin.ambient
+                                ? _Ambient(
+                                    first: c.primary,
+                                    second: c.coverAccent,
+                                    ground: c.background,
+                                  )
+                                : null)
                           : Opacity(
                               opacity: 1 - crop.dim,
                               child: _Picture(
@@ -751,19 +869,7 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
                                   ),
                           ),
                           if (!phone || d.current != null) playerBar(),
-                          if (phone)
-                            NavigationBar(
-                              selectedIndex: tab,
-                              height: 65,
-                              onDestinationSelected: (i) => go([0, 1, 2, 8][i]),
-                              destinations: [
-                                for (final i in [0, 1, 2, 8])
-                                  NavigationDestination(
-                                    icon: Icon(nav[i].$1),
-                                    label: nav[i].$2,
-                                  ),
-                              ],
-                            ),
+                          if (phone) tabBar(),
                         ],
                       ),
                     ),

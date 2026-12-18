@@ -15,6 +15,51 @@ class _Framed extends StatelessWidget {
   );
 }
 
+/// Soft light in the skin's accent colours behind the pages of a glass skin.
+class _Ambient extends StatelessWidget {
+  final Color first, second, ground;
+  const _Ambient({
+    required this.first,
+    required this.second,
+    required this.ground,
+  });
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (_, box) {
+      final w = box.maxWidth, h = box.maxHeight;
+      Widget glow(double size, Color color, double opacity) => Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: color.withValues(alpha: opacity),
+        ),
+      );
+      return ColoredBox(
+        color: ground,
+        child: ImageFiltered(
+          imageFilter: ui.ImageFilter.blur(sigmaX: 90, sigmaY: 90),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned(
+                left: -w * .25,
+                top: -h * .12,
+                child: glow(w * .9, first, .26),
+              ),
+              Positioned(
+                right: -w * .3,
+                top: h * .35,
+                child: glow(w * .8, second, .16),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
 extension _LookEditing on _Shell {
   Future<void> editBackdrop() => guard(() async {
     var draft = a.backdrop;
@@ -82,6 +127,8 @@ extension _LookEditing on _Shell {
                             colors: colors,
                             empty: t('暂无歌词', 'No lyrics available'),
                           )
+                        : look.layout == PlayerLayout.artwork
+                        ? _artworkContent(song, look, preview: true)
                         : _vinylContent(song, look, preview: true),
                   ),
                 ],

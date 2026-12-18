@@ -18,6 +18,7 @@ import 'core/db/record_protection.dart';
 import 'core/download/downloads.dart';
 import 'core/download/files.dart';
 import 'core/library/backup.dart';
+import 'core/library/cue.dart';
 import 'core/library/lyrics.dart';
 import 'core/library/health.dart';
 import 'core/library/collection.dart';
@@ -29,6 +30,7 @@ import 'core/player/equalizer.dart';
 import 'core/player/spectrum.dart';
 import 'core/plugins/plugins.dart';
 import 'core/plugins/package.dart';
+import 'core/skins/builtin.dart';
 import 'core/skins/player_look.dart';
 import 'core/skins/skin.dart';
 import 'core/sync/journal.dart';
@@ -122,7 +124,8 @@ class Workspace extends ChangeNotifier {
   }
 
   List<Lyric> lyrics = [];
-  Skin skin = Skin({});
+  // The default look until the saved skin has loaded.
+  Skin skin = Skin(BuiltinSkins.data(BuiltinSkins.fallback));
   final looks = <String, LookPreset>{};
   String? backdropImage;
 
@@ -149,6 +152,12 @@ class Workspace extends ChangeNotifier {
   (Skin, String, Object?, int)? _lastAppearance;
   int _styleVersion = 0, _skinRequest = 0;
   int failed = 0;
+
+  /// Encrypted members-only downloads found in each music folder.
+  final _encrypted = <String, int>{};
+  int get encrypted => _encrypted.entries
+      .where((e) => roots.contains(e.key))
+      .fold(0, (sum, e) => sum + e.value);
   String? _lyricKey;
   void Function(Json)? onPrompt;
   void Function(String)? onNotice;
@@ -405,6 +414,17 @@ class Workspace extends ChangeNotifier {
         }
       });
     }
+    if (Platform.isAndroid) {
+      platform.setMethodCallHandler((call) async {
+        if (call.method == 'outputRoute') await routeChanged(call.arguments);
+      });
+      unawaited(
+        platform
+            .invokeMethod<Object?>('outputRoute')
+            .then(routeChanged)
+            .catchError((Object e) => log('Output route · ${e.runtimeType}')),
+      );
+    }
     plugins.player = () => {
       'state': {
         'playing': deck.playing,
@@ -485,12 +505,48 @@ class Workspace extends ChangeNotifier {
     if (reportLimit && limited != null) throw limited;
   }
 
+  final cues = CueIndex();
+
+  /// The output that plays now, where the system reports it.
+  ({String kind, String name})? output;
+  final _parts = <String>{};
+
   Future<void> reload() async {
     final all = await db.library();
+    final kept = <String, ({String name, List<String> cues})>{};
+    for (final e in (await db.records('cueSheets')).entries) {
+      if (!roots.contains(e.key)) continue;
+      for (final item in e.value.entries) {
+        final value = item.value;
+        if (value is! Map) continue;
+        final name = value['name'], list = value['cues'];
+        if (name is String && list is List) {
+          kept[item.key] = (
+            name: name,
+            cues: list.whereType<String>().toList(),
+          );
+        }
+      }
+    }
+    final split = await cues.expand(
+      all.where((s) => s.path != null),
+      sheets: kept,
+    );
+    // Likes, history and playlists need a row for each part of an album.
+    final fresh = split.parts.where((s) => !_parts.contains(s.key)).toList();
+    if (fresh.isNotEmpty) {
+      await db.transaction(() async {
+        for (final part in fresh) {
+          await db.saveTrack(part, replace: false);
+        }
+      });
+      _parts.addAll(fresh.map((s) => s.key));
+    }
     songs
       ..clear()
-      ..addEntries(all.map((s) => MapEntry(s.key, s)));
-    local = all.where((s) => s.path != null);
+      ..addEntries(all.map((s) => MapEntry(s.key, s)))
+      ..addEntries(split.parts.map((s) => MapEntry(s.key, s)));
+    local = split.songs;
     changed();
   }
 
@@ -577,6 +633,7 @@ class Workspace extends ChangeNotifier {
 
   Future<void> stopWatching(String root) async {
     await watchers.remove(root)?.cancel();
+    await db.remove('cueSheets', root);
     await set('roots', roots..remove(root));
     if (root.startsWith('@tree:')) {
       if (manualTrees.contains(root)) {
@@ -676,6 +733,33 @@ class Workspace extends ChangeNotifier {
             incremental: data['complete'] != true,
           );
           failed += result.failed + (data['failed'] as int? ?? 0);
+          final sheets = data['cues'], names = data['names'];
+          final found = <String, Object?>{
+            if (sheets is Map && names is Map)
+              for (final e in sheets.entries)
+                if (e.key is String &&
+                    names[e.key] is String &&
+                    e.value is List)
+                  e.key as String: {
+                    'name': names[e.key],
+                    'cues': List<String>.from(
+                      (e.value as List).whereType<String>(),
+                    ),
+                  },
+          };
+          final before = await db.read('cueSheets', root);
+          if (jsonEncode(before) != jsonEncode(found)) {
+            if (found.isEmpty) {
+              await db.remove('cueSheets', root);
+            } else {
+              await db.put('cueSheets', root, found);
+            }
+            dirty = true;
+          }
+          _encrypted[root] = switch (data['encrypted']) {
+            final int n when n >= 0 => n,
+            _ => 0,
+          };
           dirty |= result.changed.isNotEmpty || result.absent.isNotEmpty;
           continue;
         }
@@ -735,6 +819,7 @@ class Workspace extends ChangeNotifier {
           }
         }
         failed += r.failed;
+        _encrypted[root] = r.encrypted;
         dirty |= r.changed.isNotEmpty || r.absent.isNotEmpty;
       } catch (e) {
         failed++;
@@ -826,22 +911,37 @@ class Workspace extends ChangeNotifier {
     await applySkin(id, save: false);
   }
 
+  /// The skin in use. People who chose light or dark before skins shipped
+  /// with the app keep that look, rather than suddenly getting glass.
+  String get skinId =>
+      settings['skin'] as String? ??
+      (settings['style'] is Map && settings['style']['base'] != null
+          ? BuiltinSkins.classic
+          : BuiltinSkins.fallback);
+
   Future<void> applySkin(String? id, {bool save = true, String? base}) async {
     final request = ++_skinRequest;
-    final installed = id == null ? null : plugins.installed[id];
+    // No choice, or a skin that ships with the app, needs no plugin.
+    final plugin = id != null && !BuiltinSkins.contains(id);
+    final installed = plugin ? plugins.installed[id] : null;
     final Skin next;
     try {
-      if (id != null && (installed == null || installed['enabled'] != true)) {
+      if (plugin && (installed == null || installed['enabled'] != true)) {
         throw const FormatException('skin.source');
       }
       final root = installed?['dir'] as String?;
-      final data = id == null
-          ? <String, dynamic>{'base': ?base}
-          : object(
+      final data = plugin
+          ? object(
               jsonDecode(
                 await plugins.file(id, installed!['skin']).readAsString(),
               ),
-            );
+            )
+          : <String, dynamic>{
+              ...BuiltinSkins.data(
+                id ?? (base != null ? BuiltinSkins.classic : skinId),
+              ),
+              'base': ?base,
+            };
       final merged = <String, dynamic>{...data};
       if (!save && settings['style'] is Map) {
         for (final entry in object(settings['style']).entries) {
@@ -856,7 +956,7 @@ class Workspace extends ChangeNotifier {
     } catch (e) {
       if (request != _skinRequest ||
           _disposed ||
-          (id != null && !identical(installed, plugins.installed[id]))) {
+          (plugin && !identical(installed, plugins.installed[id]))) {
         return;
       }
       final detail =
@@ -874,7 +974,7 @@ class Workspace extends ChangeNotifier {
     }
     if (request != _skinRequest ||
         _disposed ||
-        (id != null &&
+        (plugin &&
             (!identical(installed, plugins.installed[id]) ||
                 installed?['enabled'] != true))) {
       return;
@@ -1037,7 +1137,7 @@ class Workspace extends ChangeNotifier {
       deck.position.removeListener(_displayLyrics);
       await _native('desktopLyrics', {'visible': false});
     }
-    if (desktop) platform.setMethodCallHandler(null);
+    if (desktop || Platform.isAndroid) platform.setMethodCallHandler(null);
     await _events?.cancel();
     personal.close();
     debounce?.cancel();

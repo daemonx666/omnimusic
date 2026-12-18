@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import '../db/store.dart';
 
 class Lyric {
@@ -161,4 +163,31 @@ class Lyric {
       words.length < 2 ? const [] : words,
     );
   }
+}
+
+/// The lyrics as a manual match, with line [index] and its words moved by
+/// [shift] milliseconds. Neighbouring lines keep their order.
+Json nudged(List<Lyric> lines, int index, int shift) {
+  final low = index > 0 ? lines[index - 1].ms + 1 : 0;
+  final high = index + 1 < lines.length ? lines[index + 1].ms - 1 : null;
+  final moved = lines[index].ms + shift;
+  final at = high == null ? max(low, moved) : moved.clamp(low, max(low, high));
+  final delta = at - lines[index].ms;
+  return {
+    'lines': [
+      for (final (i, line) in lines.indexed)
+        {
+          'start': i == index ? at : line.ms,
+          'text': line.text,
+          'translation': line.translation,
+          'words': [
+            for (final word in line.words)
+              {
+                ...word,
+                if (i == index) 'start': (word['start'] as num).toInt() + delta,
+              },
+          ],
+        },
+    ],
+  };
 }

@@ -66,6 +66,10 @@ class MainFlutterWindow: NSWindow {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
+        // A folder found by name opens selected, for the person to confirm.
+        if let start = call.arguments as? String {
+          panel.directoryURL = URL(fileURLWithPath: start, isDirectory: true)
+        }
         panel.beginSheetModal(for: self) { [weak self] response in
           guard let self = self else { result(FlutterError(code: "folder", message: "Window unavailable", details: nil)); return }
           self.pickingDirectory = false

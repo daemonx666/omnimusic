@@ -3,6 +3,7 @@ part of '../shell.dart';
 extension _TagPages on _Shell {
   bool canEditTags(Song song) =>
       song.path != null &&
+      !song.isPart &&
       !song.key.startsWith('lan:') &&
       taggable.contains(p.extension(song.path!).toLowerCase());
 

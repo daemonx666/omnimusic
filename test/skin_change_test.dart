@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:omnimusic/core/skins/builtin.dart';
 import 'package:omnimusic/core/db/store.dart';
 import 'package:omnimusic/core/plugins/package.dart';
 import 'package:omnimusic/core/plugins/plugins.dart';
@@ -135,6 +136,19 @@ void main() {
     expect(persisted['skin'], isNull);
     expect(persisted['theme'], 'light');
     expect(persisted['style'], {'base': 'light'});
+    // An old light or dark choice stays on the classic look, not glass.
+    expect(app.skinId, BuiltinSkins.classic);
+    expect(app.skin.glass, isFalse);
+    await app.applySkin(null, save: false);
+    expect(app.skin.glass, isFalse);
+    expect(app.skin.data['base'], 'light');
+    await app.applySkin(BuiltinSkins.glass);
+    expect(app.skinId, BuiltinSkins.glass);
+    expect(app.skin.glass, isTrue);
+    expect((await db.read('app', 'settings'))['theme'], 'dark');
+    await app.applySkin(null, base: 'light');
+    final restored = await db.read('app', 'settings');
+    expect(restored, persisted);
     db.fail = true;
     await app.applySkin('omni.amber');
     expect(app.skin.data['base'], 'light');

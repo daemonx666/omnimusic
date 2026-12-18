@@ -35,11 +35,13 @@ extension _Settings on _Shell {
         'zh': '简体中文',
         'en': 'English',
       }, a.lang),
-      picker(t('外观', 'Appearance'), 'theme', {
-        'system': t('跟随系统', 'System'),
-        'light': t('浅色', 'Light'),
-        'dark': t('深色', 'Dark'),
-      }, 'system'),
+      // A skin made for one mode keeps it, so the choice would do nothing.
+      if (const {null, 'system'}.contains(a.skin.data['base']))
+        picker(t('外观', 'Appearance'), 'theme', {
+          'system': t('跟随系统', 'System'),
+          'light': t('浅色', 'Light'),
+          'dark': t('深色', 'Dark'),
+        }, 'system'),
       ListTile(
         title: text(nav[9].$2),
         trailing: const Icon(Icons.chevron_right),
@@ -95,6 +97,14 @@ extension _Settings on _Shell {
           ],
         ],
       ),
+      if (a.encrypted > 0)
+        Text(
+          t(
+            '另有 ${a.encrypted} 首加密的会员下载没有导入，请在下载它的应用中播放',
+            '${a.encrypted} encrypted members-only downloads were skipped. Play them in the app that downloaded them.',
+          ),
+          style: TextStyle(color: c.textSecondary),
+        ),
       if (a.failed > 0)
         Text(
           t(
@@ -296,6 +306,26 @@ extension _Settings on _Shell {
     await a.set('style', overrides);
   }
 
+  String skinName(String id) => switch (id) {
+    BuiltinSkins.glass => t('科技玻璃', 'Glass'),
+    BuiltinSkins.simple => t('简约', 'Simple'),
+    BuiltinSkins.classic => t('经典', 'Classic'),
+    _ => a.plugins.installed[id]?['name']?.toString() ?? id,
+  };
+
+  String skinNote(String id) => switch (id) {
+    BuiltinSkins.glass => t(
+      '默认 · 深色玻璃质感与发光强调',
+      'Default · dark glass with glowing accents',
+    ),
+    BuiltinSkins.simple => t(
+      '浅灰底、大标题，跟随系统深浅色',
+      'Light grey with large titles, follows the system mode',
+    ),
+    BuiltinSkins.classic => t('早期版本的青色界面', 'The teal look of earlier versions'),
+    _ => t('插件皮肤', 'Plugin skin'),
+  };
+
   Widget skins() {
     final data = a.skin.data;
     return ListView(
@@ -314,32 +344,38 @@ extension _Settings on _Shell {
             t('导出皮肤', 'Export skin'),
           ),
         ]),
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          children: [
-            for (final mode in ['light', 'dark'])
-              OutlinedButton.icon(
-                onPressed: () => a.applySkin(null, base: mode),
-                icon: Icon(
-                  mode == 'light'
-                      ? Icons.light_mode_outlined
-                      : Icons.dark_mode_outlined,
+        RadioGroup<String>(
+          groupValue: a.skinId,
+          onChanged: (id) => guard(() async {
+            if (id == null) return;
+            await a.applySkin(id);
+            final error = a.plugins.installed[id]?['error'];
+            if (error != null) toast(error.toString());
+          }),
+          child: Column(
+            children: [
+              for (final id in [
+                ...BuiltinSkins.ids,
+                ...a.plugins.providers('skin'),
+              ])
+                RadioListTile<String>(
+                  contentPadding: EdgeInsets.zero,
+                  value: id,
+                  title: Text(skinName(id)),
+                  subtitle: Text(skinNote(id)),
                 ),
-                label: Text(
-                  mode == 'light' ? t('浅色', 'Light') : t('深色', 'Dark'),
-                ),
-              ),
-            for (final id in a.plugins.providers('skin'))
-              FilledButton.tonal(
-                onPressed: () => guard(() async {
-                  await a.applySkin(id);
-                  final error = a.plugins.installed[id]?['error'];
-                  if (error != null) toast(error.toString());
-                }),
-                child: Text(a.plugins.installed[id]!['name']),
-              ),
-          ],
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 4, bottom: 8),
+          child: Text(
+            t(
+              '在插件中心可以安装更多皮肤，也可以按插件文档自己做一套。',
+              'Install more skins from Plugins, or make your own as the plugin guide describes.',
+            ),
+            style: TextStyle(fontSize: 12, color: c.textSecondary),
+          ),
         ),
         section(t('背景与播放页', 'Background and player')),
         ListTile(

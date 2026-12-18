@@ -311,6 +311,122 @@ void main() {
     expect(errors, isEmpty);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
+  test('albums shuffle as wholes and long recordings resume', () async {
+    final errors = <String>[];
+    final deck = await start(errors);
+    Song track(String album, int number) => Song(
+      'l:$album$number',
+      '$album$number',
+      album: album,
+      path: '$folder/second.mp3',
+      ms: 4000,
+      meta: {'track': number},
+    );
+    final songs = [
+      for (final album in ['A', 'B', 'C'])
+        for (final n in [3, 1, 2]) track(album, n),
+    ];
+    for (final s in songs) {
+      await deck.db.saveTrack(s);
+    }
+    await deck.init({});
+    await deck.setMode(Mode.shuffle);
+    await deck.shuffleAlbums(songs);
+    expect(deck.mode, Mode.normal);
+    final titles = deck.tracks.map((s) => s.title).toList();
+    for (int i = 0; i < 9; i += 3) {
+      final album = titles[i][0];
+      expect(titles.sublist(i, i + 3), ['${album}1', '${album}2', '${album}3']);
+    }
+    expect(titles.map((t) => t[0]).toSet(), hasLength(3));
+    final book = Song('l:book', 'book', ms: 3600000, path: '$folder/x.m4b');
+    deck.resume['l:book'] = 600000;
+    expect(deck.resumeAt(book), const Duration(milliseconds: 595000));
+    expect(deck.resumeAt(songs.first), Duration.zero);
+    deck.resume['l:A1'] = 2000;
+    expect(deck.resumeAt(songs[1]), Duration.zero);
+    expect(errors, isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a part of an album file plays only its own range', () async {
+    final errors = <String>[];
+    final deck = await start(errors);
+    final parts = [
+      for (final (i, from) in [0, 1500].indexed)
+        Song(
+          'l:part$i',
+          'part$i',
+          path: '$folder/second.mp3',
+          ms: i == 0 ? 1500 : 2000,
+          meta: {'cueStart': from, if (i == 0) 'cueEnd': 1500, 'track': i + 1},
+        ),
+    ];
+    for (final s in parts) {
+      await deck.db.saveTrack(s);
+    }
+    await deck.init({});
+    await deck.replace(parts, 1);
+    await until(() => deck.position.value > const Duration(milliseconds: 200));
+    expect(deck.length.value, const Duration(milliseconds: 2000));
+    expect(deck.position.value, lessThan(const Duration(milliseconds: 1200)));
+    await deck.seek(const Duration(milliseconds: 1000));
+    await until(() => deck.position.value > const Duration(milliseconds: 1100));
+    expect(deck.position.value, lessThan(const Duration(milliseconds: 1800)));
+    await deck.select(0);
+    await until(() => deck.position.value > const Duration(milliseconds: 300));
+    // The first part stops at its end and moves on to the second.
+    await until(() => deck.index == 1, 6);
+    await until(() => deck.position.value > Duration.zero);
+    expect(deck.position.value, lessThan(const Duration(milliseconds: 1000)));
+    expect(errors, isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
+  test('a repeated part plays again and keeps one play count', () async {
+    final errors = <String>[];
+    final deck = await start(errors);
+    final songs = [
+      song(deck, 'a', 'second.mp3', 4000),
+      song(deck, 'b', 'second.mp3', 4000),
+    ];
+    for (final s in songs) {
+      await deck.db.saveTrack(s);
+    }
+    await deck.init({});
+    await deck.setCrossfade(2);
+    await deck.replace(songs);
+    await until(() => deck.position.value > Duration.zero);
+    await deck.setLoop(
+      const Duration(milliseconds: 1000),
+      const Duration(milliseconds: 2000),
+    );
+    var wraps = 0, last = deck.position.value;
+    final clock = Stopwatch()..start();
+    while (clock.elapsed < const Duration(seconds: 5)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final now = deck.position.value;
+      if (now < last - const Duration(milliseconds: 400)) wraps++;
+      last = now;
+      expect(now, lessThan(const Duration(milliseconds: 2400)));
+    }
+    expect(wraps, greaterThanOrEqualTo(3));
+    expect(deck.index, 0);
+    expect(deck.counts['l:a'], 1);
+    // The end is kept away from the last frame.
+    await deck.setLoop(
+      const Duration(milliseconds: 3000),
+      const Duration(milliseconds: 9000),
+    );
+    expect(
+      deck.loop!.to,
+      deck.length.value - const Duration(milliseconds: 300),
+    );
+    await Future<void>.delayed(const Duration(seconds: 3));
+    expect(deck.index, 0);
+    deck.clearLoop();
+    await until(() => deck.index == 1);
+    expect(errors, isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 1)));
+
   test('speed and crossfade survive a restart', () async {
     final errors = <String>[];
     final deck = await start(errors);

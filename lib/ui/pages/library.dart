@@ -478,6 +478,11 @@ extension _Library on _Shell {
           icon: const Icon(Icons.create_new_folder_outlined),
           label: Text(t('添加音乐文件夹', 'Add music folder')),
         ),
+        TextButton.icon(
+          onPressed: migrate,
+          icon: const Icon(Icons.move_down_rounded),
+          label: Text(t('从其他播放器迁入', 'From other players')),
+        ),
         if (a.failed > 0)
           TextButton(
             onPressed: () => go(8),
@@ -489,7 +494,8 @@ extension _Library on _Shell {
   Widget strip(List<Song> list) {
     final width = mobile ? 126.0 : 146.0;
     return SizedBox(
-      height: width + 56,
+      // Two lines of text below the cover grow with the system font size.
+      height: width + 8 + MediaQuery.textScalerOf(context).scale(48),
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: math.min(30, list.length),
@@ -619,6 +625,7 @@ extension _Library on _Shell {
           'Find ${missing.length} missing tracks',
         ),
       1: t('重命名', 'Rename'),
+      5: t('导出为 M3U 或 CSV', 'Export as M3U or CSV'),
       3: t('导出歌单快照', 'Export snapshot'),
       2: t('删除歌单', 'Delete playlist'),
     });
@@ -627,6 +634,8 @@ extension _Library on _Shell {
       if (name != null) {
         await a.journal.edit('rename', list: list.id, name: name);
       }
+    } else if (action == 5) {
+      await guard(() => exportPlaylistFile(list));
     } else if (action == 3) {
       await guard(() => exportPlaylist(list));
     } else if (action == 4) {
@@ -830,6 +839,8 @@ extension _Library on _Shell {
     final child = Material(
       color: selected || active
           ? c.primarySoft
+          : a.skin.glass
+          ? c.text.withValues(alpha: .05)
           : c.surface.withValues(alpha: .7),
       borderRadius: BorderRadius.circular(a.skin.radius * .55),
       child: InkWell(
@@ -847,7 +858,13 @@ extension _Library on _Shell {
         onLongPress: select,
         onSecondaryTap: () => menu(song, item: item),
         child: SizedBox(
-          height: math.max(mobile ? 58 : 40, a.skin.height),
+          height:
+              math.max(mobile ? 58 : 40, a.skin.height) +
+              math.max(
+                0,
+                MediaQuery.textScalerOf(context).scale(mobile ? 34 : 18) -
+                    (mobile ? 34 : 18),
+              ),
           child: Row(
             children: [
               const SizedBox(width: 8),
@@ -1138,6 +1155,11 @@ extension _Library on _Shell {
                         label: Text(t('导入歌单', 'Import playlist')),
                         onPressed: importPlaylist,
                       ),
+                      ActionChip(
+                        avatar: const Icon(Icons.move_down_rounded, size: 17),
+                        label: Text(t('从其他播放器迁入', 'From other players')),
+                        onPressed: migrate,
+                      ),
                       if (mobile)
                         ActionChip(
                           avatar: const Icon(Icons.dns_outlined, size: 17),
@@ -1192,6 +1214,21 @@ extension _Library on _Shell {
                               : t('播放', 'Play'),
                         ),
                       ),
+                      if (selection.isEmpty &&
+                          active.map((s) => s.album).toSet().length > 1)
+                        icon(
+                          Icons.shuffle_on_outlined,
+                          () => guard(() {
+                            final playable = active.where(a.playable).toList();
+                            if (playable.isEmpty) {
+                              throw StateError(
+                                t('没有可播放的曲目', 'No playable tracks'),
+                              );
+                            }
+                            return d.shuffleAlbums(playable);
+                          }),
+                          t('按专辑随机', 'Shuffle by album'),
+                        ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: text(

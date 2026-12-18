@@ -68,7 +68,51 @@ extension Listening on Workspace {
 
   Future<void> setEqualizer(Equalizer value, {bool save = true}) async {
     await deck.setEqualizer(value);
-    if (save) await set('equalizer', value.data);
+    if (!save) return;
+    final device = equalizerDevice;
+    if (device != null) {
+      // Named curves stay shared. Each device keeps its own choice.
+      await set('equalizers', {
+        ...?(settings['equalizers'] as Map?)?.cast<String, Object?>(),
+        device: {'on': value.on, 'gains': value.gains},
+      });
+    }
+    await set('equalizer', value.data);
+  }
+
+  /// The device the equalizer is kept for, when it is kept per device.
+  String? get equalizerDevice {
+    final route = output;
+    if (route == null || settings['equalizerByDevice'] != true) return null;
+    final name = route.name.length > 80
+        ? route.name.substring(0, 80)
+        : route.name;
+    return name.isEmpty ? route.kind : '${route.kind}:$name';
+  }
+
+  Future<void> setEqualizerByDevice(bool on) async {
+    await set('equalizerByDevice', on);
+    final device = equalizerDevice;
+    if (device != null) await setEqualizer(deck.equalizer);
+  }
+
+  /// Applies the curve kept for a new output, such as plugged in headphones.
+  Future<void> routeChanged(Object? raw) async {
+    if (raw is! Map || _disposed) return;
+    final kind = raw['kind'], name = raw['name'];
+    if (kind is! String || name is! String) return;
+    final before = equalizerDevice;
+    output = (kind: kind, name: name);
+    changed();
+    final device = equalizerDevice;
+    if (device == null || device == before) return;
+    final kept = (settings['equalizers'] as Map?)?[device];
+    if (kept is! Map) return;
+    final curve = Equalizer.parse(kept);
+    await deck.setEqualizer(
+      deck.equalizer.copyWith(on: curve.on, gains: curve.gains),
+    );
+    changed();
   }
 
   Future<void> displayOption(String option, bool enabled) async {

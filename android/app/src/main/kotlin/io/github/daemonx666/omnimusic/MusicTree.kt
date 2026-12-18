@@ -16,6 +16,10 @@ import java.util.UUID
 // Successful private copies are versioned and never overwrite an existing file.
 internal object MusicTree {
     private val extensions = setOf("mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "alac")
+    // Members-only downloads other players encrypt. Counted by name, never opened.
+    private val encryptedExtensions = setOf("ncm", "qmc0", "qmc2", "qmc3", "qmc4", "qmc6", "qmc8",
+        "qmcflac", "qmcogg", "tkm", "mflac", "mflac0", "mgg", "mgg0", "mgg1", "mmp4", "bkcmp3",
+        "bkcflac", "kgm", "kgma", "vpr", "kwm", "uc!")
     private const val reserve = 16L * 1024 * 1024
     private const val maxEntries = 100000
     private const val maxDepth = 64
@@ -45,6 +49,7 @@ internal object MusicTree {
         val visited = mutableSetOf<String>()
         val documentIds = mutableSetOf<String>()
         var failed = 0
+        var encrypted = 0
         var seen = 0
         var requiresManualRefresh = false
         pending.add(rootId to 0)
@@ -79,7 +84,8 @@ internal object MusicTree {
                                 pending.add(id to depth + 1)
                             } else {
                                 val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                                if (ext in extensions || ext == "lrc") {
+                                if (ext in encryptedExtensions) encrypted++
+                                if (ext in extensions || ext == "lrc" || ext == "cue") {
                                     val size = if (c.isNull(3)) -1L else c.getLong(3)
                                     val modified = if (c.isNull(4)) 0L else c.getLong(4)
                                     entries.add(Entry(id, parent, name, ext, size, modified, uri))
@@ -110,7 +116,7 @@ internal object MusicTree {
         fun materialize(entry: Entry): String {
             directPath(entry)?.let { return it }
             if (entry.size < 0 || entry.modified <= 0) requiresManualRefresh = true
-            if (entry.ext == "lrc" && entry.size > maxLrc) throw IllegalArgumentException("Lyrics file too large")
+            if ((entry.ext == "lrc" || entry.ext == "cue") && entry.size > maxLrc) throw IllegalArgumentException("Lyrics file too large")
             val key = treeHash + ":" + hash(entry.id)
             val old = prefs.getString(key, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
             fun cachedFile(): File? {
@@ -138,7 +144,7 @@ internal object MusicTree {
                         if (count < 0) break
                         if (count == 0) continue
                         read += count
-                        if (entry.ext == "lrc" && read > maxLrc) throw IllegalArgumentException("Lyrics file too large")
+                        if ((entry.ext == "lrc" || entry.ext == "cue") && read > maxLrc) throw IllegalArgumentException("Lyrics file too large")
                         digest.update(buffer, 0, count)
                     }
                 } ?: throw IllegalStateException("Document cannot be read")
@@ -160,7 +166,7 @@ internal object MusicTree {
                         if (count < 0) break
                         if (count == 0) continue
                         copied += count
-                        if (entry.ext == "lrc" && copied > maxLrc) throw IllegalArgumentException("Lyrics file too large")
+                        if ((entry.ext == "lrc" || entry.ext == "cue") && copied > maxLrc) throw IllegalArgumentException("Lyrics file too large")
                         if (StatFs(targetDir.path).availableBytes < reserve + count) throw IllegalStateException("Insufficient storage")
                         digest.update(buffer, 0, count)
                         output.write(buffer, 0, count)
@@ -194,12 +200,22 @@ internal object MusicTree {
         val names = mutableMapOf<String, String>()
         fun matchKey(e: Entry) = e.parent + "\u0000" + e.name.substringBeforeLast('.').lowercase(Locale.ROOT)
         val lyrics = entries.filter { it.ext == "lrc" }.groupBy { matchKey(it) }
+        // Cue sheets split whole-album files. Every sheet in the folder is a
+        // candidate; the app keeps the one that names the audio file.
+        val sheets = entries.filter { it.ext == "cue" }.groupBy { it.parent }
+        val cues = mutableMapOf<String, List<String>>()
         for (entry in entries.filter { it.ext in extensions }) {
             try {
                 val audio = materialize(entry)
                 files.add(audio)
                 documents[audio] = treeHash + ":" + hash(entry.id)
                 names[audio] = entry.name
+                sheets[entry.parent]?.let { list ->
+                    val ready = list.take(8).mapNotNull { sheet ->
+                        try { materialize(sheet) } catch (_: Exception) { failed++; null }
+                    }
+                    if (ready.isNotEmpty()) cues[audio] = ready
+                }
                 val candidates = lyrics[matchKey(entry)] ?: emptyList()
                 if (candidates.size == 1) {
                     try { sidecars[audio] = materialize(candidates.single()) }
@@ -209,7 +225,7 @@ internal object MusicTree {
         }
         if (!edits.commit()) failed++
         return mapOf("files" to files, "sidecars" to sidecars, "documents" to documents,
-            "names" to names, "requiresManualRefresh" to requiresManualRefresh,
-            "complete" to (failed == 0), "failed" to failed)
+            "names" to names, "cues" to cues, "requiresManualRefresh" to requiresManualRefresh,
+            "complete" to (failed == 0), "failed" to failed, "encrypted" to encrypted)
     }
 }

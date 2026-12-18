@@ -395,6 +395,11 @@ class Song {
        _fileBytes = null,
        added = added ?? now();
   String? get plugin => key.startsWith('p:') ? key.split(':')[1] : null;
+
+  /// Where this song starts inside its file when a cue sheet split it.
+  int get cueStart => (meta['cueStart'] as num?)?.toInt() ?? 0;
+  int? get cueEnd => (meta['cueEnd'] as num?)?.toInt();
+  bool get isPart => meta['cueStart'] != null;
   String get sourceId => privateId ?? key.split(':').skip(2).join(':');
   String? get quality => meta['selectedQuality'] as String?;
   List<String> get qualities =>

@@ -136,7 +136,10 @@ class SpectrumAnalyzer {
   Future<void> _tail = Future.value();
 
   static bool supports(Song song) =>
-      song.path != null && song.ms > 0 && song.ms <= longest.inMilliseconds;
+      song.path != null &&
+      !song.isPart &&
+      song.ms > 0 &&
+      song.ms <= longest.inMilliseconds;
 
   /// Safe to call on every build. Work starts only when the track changes.
   void show(Song song) {

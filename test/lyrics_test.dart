@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:omnimusic/core/library/lyrics.dart';
 
 void main() {
+  nudgeTests();
   List<Lyric> lrc(String text, [String? translation]) =>
       Lyric.parse({'lrc': text, 'translation': ?translation});
   List<(int, String)> words(Lyric line) => [
@@ -58,5 +59,21 @@ void main() {
     expect(plain.every((l) => l.words.isEmpty), isTrue);
     expect(lrc('没有时间的歌词\n第二行').single.text, '没有时间的歌词\n第二行');
     expect(lrc(''), isEmpty);
+  });
+}
+
+void nudgeTests() {
+  test('nudging one line moves its words and keeps the order', () {
+    final lines = Lyric.parse({
+      'lrc': '[00:01.00]一\n[00:02.00]<00:02.00>二 <00:02.50>三\n[00:01.00]译文\n[00:04.00]四',
+    });
+    final later = Lyric.parse(nudged(lines, 1, 300));
+    expect(later.map((l) => l.ms), [1000, 2300, 4000]);
+    expect(later[1].words.map((w) => w['start']), [2300, 2800]);
+    expect(later[0].translation, '译文');
+    // A line cannot pass its neighbours.
+    expect(Lyric.parse(nudged(lines, 1, 5000))[1].ms, 3999);
+    expect(Lyric.parse(nudged(lines, 1, -5000))[1].ms, 1001);
+    expect(Lyric.parse(nudged(lines, 0, -5000))[0].ms, 0);
   });
 }

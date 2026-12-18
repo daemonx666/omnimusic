@@ -221,8 +221,10 @@ void main() {
       });
       await tester.tap(find.text('皮肤').last);
       await tester.pumpAndSettle();
-      final apply = find.widgetWithText(FilledButton, 'Amber');
+      final apply = find.widgetWithText(RadioListTile<String>, 'Amber');
       expect(apply, findsOneWidget);
+      await tester.ensureVisible(apply);
+      await tester.pumpAndSettle();
       final start = tester.binding.clock.now();
       await tester.runAsync(() async {
         final applied = Completer<void>();
@@ -234,7 +236,7 @@ void main() {
 
         app.addListener(observe);
         try {
-          tester.widget<FilledButton>(apply).onPressed!();
+          await tester.tap(apply);
           await applied.future.timeout(const Duration(seconds: 5));
         } finally {
           app.removeListener(observe);

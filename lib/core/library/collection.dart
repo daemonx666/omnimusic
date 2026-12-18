@@ -11,22 +11,32 @@ import 'playlist_import.dart';
 import 'scanner.dart';
 
 class SmartRule {
-  final String name, artist;
+  final String name, artist, genre, folder;
   final bool liked;
-  final int days, minPlays;
+  final int days, minPlays, yearFrom, yearTo;
   const SmartRule({
     required this.name,
     this.artist = '',
     this.liked = false,
     this.days = 0,
     this.minPlays = 0,
+    this.genre = '',
+    this.folder = '',
+    this.yearFrom = 0,
+    this.yearTo = 0,
   });
+  static int _int(Object? v) => v is int && v >= 0 && v < 10000 ? v : 0;
+  static String _text(Object? v) => v is String && v.length <= 1024 ? v : '';
   factory SmartRule.parse(Json row) => SmartRule(
     name: row['name'],
     artist: row['artist'] ?? '',
     liked: row['liked'] == true,
     days: row['days'] ?? 0,
     minPlays: row['minPlays'] ?? 0,
+    genre: _text(row['genre']),
+    folder: _text(row['folder']),
+    yearFrom: _int(row['yearFrom']),
+    yearTo: _int(row['yearTo']),
   );
   Json get data => {
     'name': name,
@@ -34,7 +44,53 @@ class SmartRule {
     'liked': liked,
     'days': days,
     'minPlays': minPlays,
+    if (genre.isNotEmpty) 'genre': genre,
+    if (folder.isNotEmpty) 'folder': folder,
+    if (yearFrom > 0) 'yearFrom': yearFrom,
+    if (yearTo > 0) 'yearTo': yearTo,
   };
+
+  /// The folder that holds a local file, with the same separators everywhere.
+  static String? folderOf(Song s) {
+    final path = s.path;
+    if (path == null || path.startsWith('content:')) return null;
+    final end = path.replaceAll(r'\', '/').lastIndexOf('/');
+    return end <= 0 ? null : path.replaceAll(r'\', '/').substring(0, end);
+  }
+
+  static List<String> genresOf(Song s) => [
+    for (final g in (s.meta['genres'] as List?) ?? const [])
+      if (g is String && g.trim().isNotEmpty) g.trim(),
+  ];
+
+  static int? yearOf(Song s) => switch (s.meta['year']) {
+    final int y when y > 0 => y,
+    _ => null,
+  };
+
+  bool _fits(Song s) {
+    if (genre.isNotEmpty &&
+        !genresOf(s).any((g) => normalize(g) == normalize(genre))) {
+      return false;
+    }
+    if (yearFrom > 0 || yearTo > 0) {
+      final year = yearOf(s);
+      if (year == null ||
+          yearFrom > 0 && year < yearFrom ||
+          yearTo > 0 && year > yearTo) {
+        return false;
+      }
+    }
+    if (folder.isNotEmpty) {
+      final at = folderOf(s);
+      // The folder and everything below it.
+      if (at == null || at != folder && !at.startsWith('$folder/')) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   List<Song> select(
     Iterable<Song> songs,
     Set<String> likes,
@@ -49,6 +105,7 @@ class SmartRule {
               (!liked || likes.contains(s.key)) &&
               (match.isEmpty || normalize(s.artist).contains(match)) &&
               (days == 0 || s.added >= earliest) &&
+              _fits(s) &&
               (plays[s.key] ?? 0) >= minPlays,
         )
         .toList();

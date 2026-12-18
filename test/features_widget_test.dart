@@ -166,6 +166,8 @@ void main() {
         await tester.enterText(find.byType(TextField).first, '风景');
         await tester.pumpAndSettle(const Duration(milliseconds: 420));
         expect(find.text('风景 1'), findsWidgets);
+        // The spinning label belongs to the vinyl layout.
+        app.settings['playerStyle'] = {'layout': 'vinyl'};
         await tap(find.text('风景 0').last);
         final label = find.descendant(
           of: find.byWidgetPredicate((w) => w is Hero && w.tag == 'cover'),

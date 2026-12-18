@@ -200,3 +200,182 @@ class _SpectrumPainter extends CustomPainter {
   bool shouldRepaint(_SpectrumPainter old) =>
       old.color != color || old.levels != levels;
 }
+
+/// Loudness over the whole track, from the cached spectrum.
+final _outlines = Expando<Float64List>();
+Float64List _outline(Spectrum spectrum) => _outlines[spectrum] ??= () {
+  const count = 160;
+  final result = Float64List(count);
+  final frames = spectrum.frames;
+  if (frames == 0) return result;
+  var loudest = 1e-9;
+  for (int bar = 0; bar < count; bar++) {
+    final from = bar * frames ~/ count;
+    final to = math.max(from + 1, (bar + 1) * frames ~/ count);
+    var sum = 0.0;
+    for (int f = from; f < to && f < frames; f++) {
+      var frame = 0;
+      for (int b = 0; b < Spectrum.bands; b++) {
+        frame += spectrum.levels[f * Spectrum.bands + b];
+      }
+      sum += frame;
+    }
+    result[bar] = sum / (to - from);
+    loudest = math.max(loudest, result[bar]);
+  }
+  for (int i = 0; i < count; i++) {
+    // Quiet passages stay visible.
+    result[i] = .12 + .88 * math.pow(result[i] / loudest, 1.6);
+  }
+  return result;
+}();
+
+class _Waveform extends StatefulWidget {
+  final Spectrum spectrum;
+  final int position, length;
+  final ({Duration from, Duration to, String key})? loop;
+  final Color played, rest;
+  final String label;
+  final ValueChanged<bool>? onScrub;
+  final ValueChanged<int> onSeek;
+  const _Waveform({
+    required this.spectrum,
+    required this.position,
+    required this.length,
+    required this.loop,
+    required this.played,
+    required this.rest,
+    required this.label,
+    required this.onSeek,
+    this.onScrub,
+    this.glow = 0,
+  });
+  final double glow;
+  @override
+  State<_Waveform> createState() => _WaveformState();
+}
+
+class _WaveformState extends State<_Waveform> {
+  int? _dragging;
+
+  int _at(double dx, double width) =>
+      (dx / width).clamp(0.0, 1.0) * widget.length ~/ 1;
+
+  void _end() {
+    final target = _dragging;
+    setState(() => _dragging = null);
+    widget.onScrub?.call(false);
+    if (target != null) widget.onSeek(target);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = _dragging ?? widget.position;
+    final step = math.max(5000, widget.length ~/ 20);
+    return Semantics(
+      slider: true,
+      label: widget.label,
+      value: timeLabel(shown),
+      increasedValue: timeLabel(math.min(widget.length, shown + step)),
+      decreasedValue: timeLabel(math.max(0, shown - step)),
+      onIncrease: () => widget.onSeek(math.min(widget.length, shown + step)),
+      onDecrease: () => widget.onSeek(math.max(0, shown - step)),
+      child: LayoutBuilder(
+        builder: (_, box) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (e) => widget.onSeek(_at(e.localPosition.dx, box.maxWidth)),
+          onHorizontalDragStart: (e) {
+            widget.onScrub?.call(true);
+            setState(() => _dragging = _at(e.localPosition.dx, box.maxWidth));
+          },
+          onHorizontalDragUpdate: (e) =>
+              setState(() => _dragging = _at(e.localPosition.dx, box.maxWidth)),
+          onHorizontalDragEnd: (_) => _end(),
+          onHorizontalDragCancel: _end,
+          child: SizedBox(
+            height: 34,
+            width: double.infinity,
+            child: CustomPaint(
+              painter: _WavePainter(
+                _outline(widget.spectrum),
+                shown / widget.length,
+                widget.loop == null
+                    ? null
+                    : (
+                        widget.loop!.from.inMilliseconds / widget.length,
+                        widget.loop!.to.inMilliseconds / widget.length,
+                      ),
+                widget.played,
+                widget.rest,
+                widget.glow,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WavePainter extends CustomPainter {
+  final Float64List bars;
+  final double done;
+  final (double, double)? loop;
+  final Color played, rest;
+
+  /// How strongly the played part glows, from the skin.
+  final double glow;
+  const _WavePainter(
+    this.bars,
+    this.done,
+    this.loop,
+    this.played,
+    this.rest, [
+    this.glow = 0,
+  ]);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final part = loop;
+    if (part != null) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTRB(
+            part.$1 * size.width,
+            0,
+            part.$2 * size.width,
+            size.height,
+          ),
+          const Radius.circular(4),
+        ),
+        Paint()..color = played.withValues(alpha: .16),
+      );
+    }
+    final gap = size.width / bars.length;
+    final width = math.max(1.0, gap * .62);
+    final on = Paint()..color = played, off = Paint()..color = rest;
+    final halo = Paint()
+      ..color = played.withValues(alpha: .55 * glow)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4);
+    for (int i = 0; i < bars.length; i++) {
+      final x = i * gap + (gap - width) / 2;
+      final h = math.max(2.0, bars[i] * (size.height - 6));
+      final bar = RRect.fromRectAndRadius(
+        Rect.fromLTWH(x, (size.height - h) / 2, width, h),
+        Radius.circular(width / 2),
+      );
+      final done = (i + .5) / bars.length <= this.done;
+      if (done && glow > 0) canvas.drawRRect(bar.inflate(1), halo);
+      canvas.drawRRect(bar, done ? on : off);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WavePainter old) =>
+      old.bars != bars ||
+      old.done != done ||
+      old.loop != loop ||
+      old.played != played ||
+      old.rest != rest ||
+      old.glow != glow;
+}

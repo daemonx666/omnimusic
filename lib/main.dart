@@ -59,7 +59,10 @@ class OmniMusicApp extends StatelessWidget {
           locale: Locale(app.lang),
           theme: buildTheme(skin, Brightness.light),
           darkTheme: buildTheme(skin, Brightness.dark),
-          themeMode: switch (app.settings['theme']) {
+          // A skin made for one mode, such as glass, keeps it.
+          themeMode: switch (skin.data['base'] == 'system'
+              ? app.settings['theme']
+              : skin.data['base'] ?? app.settings['theme']) {
             'light' => ThemeMode.light,
             'dark' => ThemeMode.dark,
             _ => ThemeMode.system,

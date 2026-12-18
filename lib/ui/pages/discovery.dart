@@ -202,6 +202,24 @@ extension _Discovery on _Shell {
     String name = original?.name ?? '', artist = original?.artist ?? '';
     int days = original?.days ?? 0, plays = original?.minPlays ?? 0;
     bool liked = original?.liked ?? false;
+    String genre = original?.genre ?? '', folder = original?.folder ?? '';
+    int yearFrom = original?.yearFrom ?? 0, yearTo = original?.yearTo ?? 0;
+    final genres = <String, int>{}, folders = <String, int>{};
+    for (final s in a.local) {
+      for (final g in SmartRule.genresOf(s)) {
+        genres.update(g, (n) => n + 1, ifAbsent: () => 1);
+      }
+      final at = SmartRule.folderOf(s);
+      if (at != null) folders.update(at, (n) => n + 1, ifAbsent: () => 1);
+    }
+    List<String> top(Map<String, int> counts, String keep) => [
+      ...(counts.keys.toList()
+            ..sort((x, y) => counts[y]!.compareTo(counts[x]!)))
+          .take(60),
+      if (keep.isNotEmpty && !counts.containsKey(keep)) keep,
+    ];
+    final genreChoices = top(genres, genre),
+        folderChoices = top(folders, folder);
     final rule = await showDialog<SmartRule>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -212,6 +230,10 @@ extension _Discovery on _Shell {
             liked: liked,
             days: days,
             minPlays: plays,
+            genre: genre,
+            folder: folder,
+            yearFrom: yearFrom,
+            yearTo: yearTo,
           );
           final preview = draft().select(a.local, a.journal.likes, d.counts);
           String daysLabel(int n) =>
@@ -239,6 +261,78 @@ extension _Discovery on _Shell {
                       ),
                       onChanged: (v) => update(() => artist = v),
                     ),
+                    if (genreChoices.isNotEmpty)
+                      DropdownButton<String>(
+                        isExpanded: true,
+                        value: genre,
+                        items: [
+                          DropdownMenuItem(
+                            value: '',
+                            child: Text(t('全部流派', 'Any genre')),
+                          ),
+                          for (final g in genreChoices)
+                            DropdownMenuItem(
+                              value: g,
+                              child: Text(g, overflow: TextOverflow.ellipsis),
+                            ),
+                        ],
+                        onChanged: (v) => update(() => genre = v ?? ''),
+                      ),
+                    Row(
+                      children: [
+                        for (final (i, label) in [
+                          t('起始年份', 'From year'),
+                          t('截止年份', 'To year'),
+                        ].indexed) ...[
+                          if (i == 1) const SizedBox(width: 12),
+                          Expanded(
+                            child: TextFormField(
+                              initialValue: switch (i == 0
+                                  ? yearFrom
+                                  : yearTo) {
+                                0 => '',
+                                final y => '$y',
+                              },
+                              keyboardType: TextInputType.number,
+                              maxLength: 4,
+                              decoration: InputDecoration(
+                                labelText: label,
+                                counterText: '',
+                              ),
+                              onChanged: (v) => update(() {
+                                final y = int.tryParse(v.trim()) ?? 0;
+                                final year = y >= 1000 && y < 10000 ? y : 0;
+                                if (i == 0) {
+                                  yearFrom = year;
+                                } else {
+                                  yearTo = year;
+                                }
+                              }),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (folderChoices.isNotEmpty)
+                      DropdownButton<String>(
+                        isExpanded: true,
+                        value: folder,
+                        items: [
+                          DropdownMenuItem(
+                            value: '',
+                            child: Text(t('全部文件夹', 'Any folder')),
+                          ),
+                          for (final f in folderChoices)
+                            DropdownMenuItem(
+                              value: f,
+                              child: Text(
+                                p.basename(f),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: (v) => update(() => folder = v ?? ''),
+                      ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(t('仅喜欢的歌', 'Liked only')),
@@ -466,6 +560,28 @@ extension _Discovery on _Shell {
       ),
     );
   });
+
+  /// Saves a playlist as M3U or CSV for other players and spreadsheets.
+  Future<void> exportPlaylistFile(Mix mix) async {
+    final songs = [for (final key in mix.entries.values) ?a.songs[key]];
+    final files = songs.where(PlaylistExport.fits).length;
+    final kind = await choose(t('导出为', 'Export as'), {
+      'csv': t('CSV 表格（全部 ${songs.length} 首）', 'CSV (all ${songs.length})'),
+      if (files > 0)
+        'm3u': t('M3U 播放列表（本地文件 $files 首）', 'M3U ($files local files)'),
+    });
+    if (kind == null) return;
+    final body = kind == 'csv'
+        ? PlaylistExport.csv(songs)
+        : PlaylistExport.m3u(songs);
+    final path = await FilePicker.platform.saveFile(
+      fileName: cleanName('${mix.name}.${kind == 'csv' ? 'csv' : 'm3u8'}'),
+      bytes: utf8.encode(body),
+      type: FileType.custom,
+      allowedExtensions: [kind == 'csv' ? 'csv' : 'm3u8'],
+    );
+    if (path != null) toast(t('已导出歌单', 'Playlist exported'));
+  }
 
   Future<void> exportPlaylist(Mix mix) async {
     final data = await a.collections.export(mix, a.songs);

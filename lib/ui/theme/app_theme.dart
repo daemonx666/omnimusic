@@ -34,6 +34,7 @@ ThemeData buildTheme(Skin skin, Brightness brightness) {
     surfaceContainerHighest: c.surfaceVariant,
     onSurfaceVariant: c.textSecondary,
     outline: c.border,
+    outlineVariant: c.border,
   );
   final theme = ThemeData(
     colorScheme: scheme,
@@ -55,6 +56,13 @@ ThemeData buildTheme(Skin skin, Brightness brightness) {
         borderSide: BorderSide.none,
       ),
     ),
+    chipTheme: ChipThemeData(
+      side: BorderSide(color: c.border),
+      // Glass chips let the ambient light through, like the panels.
+      backgroundColor: skin.glass ? c.text.withValues(alpha: .07) : null,
+      selectedColor: c.primarySoft,
+      checkmarkColor: c.primary,
+    ),
     listTileTheme: ListTileThemeData(
       iconColor: c.textSecondary,
       shape: RoundedRectangleBorder(
@@ -64,6 +72,12 @@ ThemeData buildTheme(Skin skin, Brightness brightness) {
   );
   return theme.copyWith(
     textTheme: theme.textTheme.copyWith(
+      headlineMedium: theme.textTheme.headlineMedium?.copyWith(
+        fontFamily: skin.display,
+        fontWeight: FontWeight.w800,
+        letterSpacing: -.8,
+        color: c.text,
+      ),
       headlineSmall: theme.textTheme.headlineSmall?.copyWith(
         fontFamily: skin.display,
         fontWeight: FontWeight.w700,

@@ -48,21 +48,24 @@ extension _Player on _Shell {
 
   Widget playKey({double size = 40, OmniColors? colors}) {
     final file = a.skin.icons[d.playing ? 'pause' : 'play'];
-    return SizedBox.square(
-      dimension: size,
-      child: IconButton.filled(
+    return IconButton.filled(
+      // A small button still takes a 48 point touch target.
+      style: IconButton.styleFrom(
+        fixedSize: Size.square(size),
+        minimumSize: Size.square(size),
         padding: EdgeInsets.zero,
-        onPressed: d.current == null ? null : toggle,
-        tooltip: d.playing ? t('暂停', 'Pause') : t('播放', 'Play'),
-        icon: file == null
-            ? Icon(
-                d.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                size: size * .7,
-                // The app icon theme would otherwise replace the filled color.
-                color: d.current == null ? null : (colors ?? c).onPrimary,
-              )
-            : SvgPicture.file(File(file), width: size * .6),
+        tapTargetSize: MaterialTapTargetSize.padded,
       ),
+      onPressed: d.current == null ? null : toggle,
+      tooltip: d.playing ? t('暂停', 'Pause') : t('播放', 'Play'),
+      icon: file == null
+          ? Icon(
+              d.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+              size: size * .7,
+              // The app icon theme would otherwise replace the filled color.
+              color: d.current == null ? null : (colors ?? c).onPrimary,
+            )
+          : SvgPicture.file(File(file), width: size * .6),
     );
   }
 
@@ -94,7 +97,23 @@ extension _Player on _Shell {
         t('上一首', 'Previous'),
         size: large ? 36 : 25,
       ),
-      playKey(size: large ? 58 : 36, colors: colors),
+      if (large && a.skin.glow > 0)
+        DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            boxShadow: [
+              BoxShadow(
+                color: (colors ?? c).primary.withValues(
+                  alpha: .45 * a.skin.glow,
+                ),
+                blurRadius: 24,
+              ),
+            ],
+          ),
+          child: playKey(size: 58, colors: colors),
+        )
+      else
+        playKey(size: large ? 58 : 36, colors: colors),
       icon(
         Icons.skip_next_rounded,
         d.skipToNext,
@@ -104,19 +123,52 @@ extension _Player on _Shell {
       icon(Icons.queue_music_rounded, queue, t('播放队列', 'Queue')),
     ],
   );
+
+  /// The file's format and quality, such as FLAC · 24-BIT · 96 kHz.
+  String? formatLabel(Song song) {
+    final quality = song.quality?.trim();
+    if (quality != null && quality.isNotEmpty) return quality.toUpperCase();
+    final format = song.meta['format']?.toString().trim();
+    if (format != null && format.isNotEmpty) return format.toUpperCase();
+    final path = song.path;
+    if (path == null) return null;
+    final ext = p.extension(path).replaceFirst('.', '');
+    return ext.isEmpty ? null : ext.toUpperCase();
+  }
+
   Widget timeline({
     OmniColors? colors,
     ValueChanged<bool>? onScrub,
+    bool waveform = false,
+    bool stacked = false,
   }) => ListenableBuilder(
-    listenable: Listenable.merge([d.position, d.length]),
+    listenable: Listenable.merge([d.position, d.length, a.spectrum.current]),
     builder: (_, _) {
       final end = d.length.value.inMilliseconds,
           ms = d.position.value.inMilliseconds;
-      return Row(
-        children: [
-          text(timeLabel(ms), size: 11, color: (colors ?? c).textSecondary),
-          Expanded(
-            child: SizedBox(
+      final song = d.current;
+      final shape =
+          waveform &&
+              song != null &&
+              a.settings['waveform'] == true &&
+              SpectrumAnalyzer.supports(song)
+          ? (a..spectrum.show(song)).spectrum.current.value
+          : null;
+      final palette = colors ?? c;
+      final bar = shape != null && end > 0
+          ? _Waveform(
+              spectrum: shape,
+              position: ms,
+              length: end,
+              loop: d.loop?.key == song!.key ? d.loop : null,
+              played: palette.primary,
+              rest: palette.text.withValues(alpha: .28),
+              label: t('播放进度', 'Playback position'),
+              onScrub: onScrub,
+              glow: a.skin.glow,
+              onSeek: (v) => d.seek(Duration(milliseconds: v)),
+            )
+          : SizedBox(
               height: 20,
               child: SliderTheme(
                 data: SliderTheme.of(context).copyWith(
@@ -148,9 +200,67 @@ extension _Player on _Shell {
                   },
                 ),
               ),
-            ),
+            );
+      final now = text(timeLabel(ms), size: 11, color: palette.textSecondary);
+      if (!stacked) {
+        return Row(
+          children: [
+            now,
+            Expanded(child: bar),
+            text(timeLabel(end), size: 11, color: palette.textSecondary),
+          ],
+        );
+      }
+      // The bar spans the width, with the times and format below it.
+      final badge = song == null ? null : formatLabel(song);
+      final left = math.max(0, end - ms);
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          bar,
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              now,
+              Expanded(
+                child: badge == null
+                    ? const SizedBox.shrink()
+                    : Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: palette.primary.withValues(alpha: .5),
+                            ),
+                          ),
+                          child: Text(
+                            badge,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              letterSpacing: .6,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                              color: palette.primary,
+                            ),
+                          ),
+                        ),
+                      ),
+              ),
+              text(
+                end == 0 ? timeLabel(0) : '-${timeLabel(left)}',
+                size: 11,
+                color: palette.textSecondary,
+              ),
+            ],
           ),
-          text(timeLabel(end), size: 11, color: (colors ?? c).textSecondary),
         ],
       );
     },
@@ -172,98 +282,100 @@ extension _Player on _Shell {
               }
             }
           : null,
-      child: Container(
-        height: phone ? 60 : 72,
-        padding: EdgeInsets.symmetric(horizontal: phone ? 12 : 20),
-        decoration: BoxDecoration(
-          color: c.surface,
-          border: Border(top: BorderSide(color: c.border)),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              flex: 3,
-              child: InkWell(
-                onTap: s == null ? null : nowPlaying,
-                child: Row(
-                  children: [
-                    Hero(tag: 'cover', child: cover(s, 44)),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          text(
-                            s?.title ?? t('尚未播放', 'Not playing'),
-                            bold: true,
-                          ),
-                          if (s != null)
-                            text(s.artist, size: 12, color: c.textSecondary),
-                        ],
-                      ),
-                    ),
-                    if (!phone && s != null) heart(s),
-                  ],
-                ),
-              ),
-            ),
-            if (phone) ...[
-              playKey(size: 34),
-              icon(Icons.queue_music, queue, t('播放队列', 'Queue')),
-            ] else ...[
-              Expanded(
-                flex: 4,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [controls(), timeline()],
-                ),
-              ),
+      child: panel(
+        radius: phone && a.skin.floatingTabs ? 18 : 0,
+        margin: phone && a.skin.floatingTabs
+            ? const EdgeInsets.fromLTRB(10, 6, 10, 0)
+            : EdgeInsets.zero,
+        child: Container(
+          height: phone ? 60 : 72,
+          padding: EdgeInsets.symmetric(horizontal: phone ? 12 : 20),
+          child: Row(
+            children: [
               Expanded(
                 flex: 3,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    if (s != null)
-                      Flexible(
-                        child: text(
-                          s.quality ??
-                              s.meta['format']?.toString().toUpperCase() ??
-                              a.sourceName(s),
-                          size: 11,
-                          color: c.primary,
+                child: InkWell(
+                  onTap: s == null ? null : nowPlaying,
+                  child: Row(
+                    children: [
+                      Hero(tag: 'cover', child: cover(s, 44)),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            text(
+                              s?.title ?? t('尚未播放', 'Not playing'),
+                              bold: true,
+                            ),
+                            if (s != null)
+                              text(s.artist, size: 12, color: c.textSecondary),
+                          ],
                         ),
                       ),
-                    if (a.desktop)
-                      icon(
-                        Icons.picture_in_picture_alt_outlined,
-                        () => showMini(),
-                        t('迷你播放器', 'Mini player'),
-                      ),
-                    icon(
-                      Icons.lyrics_outlined,
-                      s == null ? null : nowPlaying,
-                      t('歌词', 'Lyrics'),
-                    ),
-                    icon(
-                      d.volume > 0
-                          ? Icons.volume_up_outlined
-                          : Icons.volume_off,
-                      () => d.setVolume(d.volume > 0 ? 0 : 85),
-                      t('音量', 'Volume'),
-                    ),
-                    Flexible(
-                      child: Slider(
-                        value: d.volume,
-                        max: 100,
-                        onChanged: d.setVolume,
-                      ),
-                    ),
-                  ],
+                      if (!phone && s != null) heart(s),
+                    ],
+                  ),
                 ),
               ),
+              if (phone) ...[
+                playKey(size: 34),
+                icon(Icons.queue_music, queue, t('播放队列', 'Queue')),
+              ] else ...[
+                Expanded(
+                  flex: 4,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [controls(), timeline()],
+                  ),
+                ),
+                Expanded(
+                  flex: 3,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      if (s != null)
+                        Flexible(
+                          child: text(
+                            s.quality ??
+                                s.meta['format']?.toString().toUpperCase() ??
+                                a.sourceName(s),
+                            size: 11,
+                            color: c.primary,
+                          ),
+                        ),
+                      if (a.desktop)
+                        icon(
+                          Icons.picture_in_picture_alt_outlined,
+                          () => showMini(),
+                          t('迷你播放器', 'Mini player'),
+                        ),
+                      icon(
+                        Icons.lyrics_outlined,
+                        s == null ? null : nowPlaying,
+                        t('歌词', 'Lyrics'),
+                      ),
+                      icon(
+                        d.volume > 0
+                            ? Icons.volume_up_outlined
+                            : Icons.volume_off,
+                        () => d.setVolume(d.volume > 0 ? 0 : 85),
+                        t('音量', 'Volume'),
+                      ),
+                      Flexible(
+                        child: Slider(
+                          value: d.volume,
+                          max: 100,
+                          onChanged: d.setVolume,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -402,6 +514,18 @@ extension _Player on _Shell {
                       if (!on) a.spectrum.clear();
                     }),
                   ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(t('波形进度条', 'Waveform seek bar')),
+                    subtitle: Text(
+                      t(
+                        '点按或拖动跳转，范围同上',
+                        'Tap or drag to seek. Same tracks as above.',
+                      ),
+                    ),
+                    value: a.settings['waveform'] == true,
+                    onChanged: (on) => guard(() => a.set('waveform', on)),
+                  ),
                   const SizedBox(height: 14),
                   Wrap(
                     spacing: 10,
@@ -446,6 +570,7 @@ extension _Player on _Shell {
   Map<String, String> get layoutNames => {
     PlayerLayout.vinyl.name: t('经典黑胶', 'Classic vinyl'),
     PlayerLayout.portraitLyrics.name: t('竖屏歌词', 'Portrait lyrics'),
+    PlayerLayout.artwork.name: t('封面卡片', 'Cover card'),
   };
   Map<String, String> get motionNames => {
     LyricMotion.still.name: t('静态', 'Still'),
@@ -548,6 +673,135 @@ extension _Player on _Shell {
           );
   }
 
+  /// A large cover card with the title below. Swipe for lyrics on a phone.
+  Widget _artworkContent(Song song, PlayerLook look, {bool preview = false}) {
+    final spectrum =
+        !preview &&
+        a.settings['spectrum'] == true &&
+        SpectrumAnalyzer.supports(song);
+    final still = MediaQuery.disableAnimationsOf(context);
+    final card = LayoutBuilder(
+      builder: (_, box) {
+        final side = math.max(
+          120.0,
+          math.min(400.0, math.min(box.maxWidth, box.maxHeight - 96)),
+        );
+        final radius = BorderRadius.circular(
+          math.min(side * .17, a.skin.radius),
+        );
+        return Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            AnimatedScale(
+              // The cover settles back a little while paused.
+              scale: d.playing || preview ? 1 : .9,
+              duration: still
+                  ? Duration.zero
+                  : const Duration(milliseconds: 320),
+              curve: Curves.easeOutCubic,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: radius,
+                  boxShadow: [
+                    BoxShadow(
+                      color: c.shadow,
+                      blurRadius: 40,
+                      offset: const Offset(0, 18),
+                    ),
+                    if (a.skin.glow > 0)
+                      BoxShadow(
+                        color: c.primary.withValues(alpha: .22 * a.skin.glow),
+                        blurRadius: 60,
+                        offset: const Offset(0, 24),
+                      ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: radius,
+                  child: Stack(
+                    children: [
+                      if (preview)
+                        cover(song, side)
+                      else
+                        Hero(tag: 'cover', child: cover(song, side)),
+                      if (spectrum)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          // Without a clip the blur would cover the
+                          // whole cover, not just the strip.
+                          child: ClipRect(
+                            child: BackdropFilter(
+                              filter: ui.ImageFilter.blur(
+                                sigmaX: 16,
+                                sigmaY: 16,
+                              ),
+                              child: Container(
+                                color: c.background.withValues(alpha: .55),
+                                padding: const EdgeInsets.fromLTRB(
+                                  14,
+                                  10,
+                                  14,
+                                  10,
+                                ),
+                                child: _SpectrumBars(
+                                  app: a,
+                                  song: song,
+                                  playing: d.playing,
+                                  color: c.primary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            // The editor preview already shows the title above.
+            if (!preview) const SizedBox(height: 24),
+            if (!preview)
+              SizedBox(
+                width: side,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          text(song.title, bold: true, size: 24),
+                          text(song.artist, size: 16, color: c.textSecondary),
+                        ],
+                      ),
+                    ),
+                    heart(song),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    );
+    if (preview) return card;
+    final lines = _Lyrics(
+      a,
+      t('暂无歌词', 'No lyrics available'),
+      scale: look.lyricScale,
+      accent: _accent(look),
+      onShare: (i) => shareLyrics(song, i),
+    );
+    return mobile
+        ? PageView(children: [card, lines])
+        : Row(
+            children: [
+              Expanded(child: card),
+              Expanded(child: lines),
+            ],
+          );
+  }
+
   Widget _nowPlayingPage(
     BuildContext context,
     Song song, {
@@ -556,6 +810,7 @@ extension _Player on _Shell {
   }) {
     final look = a.playerLook;
     final portrait = look.layout == PlayerLayout.portraitLyrics;
+    final artwork = look.layout == PlayerLayout.artwork;
     final colors = portrait ? PortraitPalette.colors(c, _accent(look)) : c;
     final appearance = icon(
       Icons.palette_outlined,
@@ -596,19 +851,41 @@ extension _Player on _Shell {
                           size: 30,
                         ),
                         Expanded(
-                          child: Column(
-                            children: [
-                              text(
-                                song.title,
-                                bold: true,
-                                size: 18,
-                                color: colors.text,
-                              ),
-                              text(song.artist, color: colors.textSecondary),
-                            ],
-                          ),
+                          // The cover card shows the title, so the top
+                          // names where the music comes from.
+                          child: artwork
+                              ? Column(
+                                  children: [
+                                    text(
+                                      t('正在播放', 'Now playing'),
+                                      size: 11,
+                                      color: colors.textSecondary,
+                                    ),
+                                    text(
+                                      song.album.isEmpty
+                                          ? a.sourceName(song)
+                                          : song.album,
+                                      bold: true,
+                                      color: colors.text,
+                                    ),
+                                  ],
+                                )
+                              : Column(
+                                  children: [
+                                    text(
+                                      song.title,
+                                      bold: true,
+                                      size: 18,
+                                      color: colors.text,
+                                    ),
+                                    text(
+                                      song.artist,
+                                      color: colors.textSecondary,
+                                    ),
+                                  ],
+                                ),
                         ),
-                        heart(song, colors: colors),
+                        if (!artwork) heart(song, colors: colors),
                         if (!mobile) appearance,
                         icon(
                           d.stopAfterTrack || d.sleepUntil != null
@@ -635,9 +912,12 @@ extension _Player on _Shell {
                               colors: colors,
                               empty: t('暂无歌词', 'No lyrics available'),
                             )
+                          : artwork
+                          ? _artworkContent(song, look)
                           : _vinylContent(song, look),
                     ),
-                    if (a.settings['spectrum'] == true &&
+                    if (!artwork &&
+                        a.settings['spectrum'] == true &&
                         SpectrumAnalyzer.supports(song))
                       _SpectrumBars(
                         app: a,
@@ -650,10 +930,26 @@ extension _Player on _Shell {
                       child: timeline(
                         colors: portrait ? colors : null,
                         onScrub: onScrub,
+                        waveform: true,
+                        stacked: artwork,
                       ),
                     ),
                     const SizedBox(height: 10),
-                    controls(large: true, colors: colors),
+                    if (a.skin.glass)
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 460),
+                        child: panel(
+                          radius: 40,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Center(
+                              child: controls(large: true, colors: colors),
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      controls(large: true, colors: colors),
                     if (mobile)
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -953,7 +1249,17 @@ class _LyricsState extends State<_Lyrics> {
   Widget build(BuildContext context) {
     final a = widget.app,
         c = context.omni.copyWith(primary: widget.accent),
-        extent = 80 * widget.scale;
+        extent = 80 * widget.scale,
+        glow = a.skin.glow;
+    // Sung words glow in the accent colour when the skin asks for it.
+    final lit = glow == 0
+        ? null
+        : [
+            Shadow(
+              color: c.primary.withValues(alpha: .7 * glow),
+              blurRadius: 16 * glow,
+            ),
+          ];
     if (a.lyrics.isEmpty) return Center(child: Text(widget.empty));
     return LayoutBuilder(
       builder: (_, box) => ValueListenableBuilder(
@@ -982,6 +1288,16 @@ class _LyricsState extends State<_Lyrics> {
             itemCount: a.lyrics.length,
             itemBuilder: (_, i) {
               final l = a.lyrics[i], on = i == idx;
+              // Lines further from the one being sung fade a little, but
+              // never below what stays readable.
+              final away = (i - idx).abs();
+              final fade = glow == 0 || on
+                  ? 1.0
+                  : away == 1
+                  ? .85
+                  : away == 2
+                  ? .75
+                  : .65;
               return InkWell(
                 onLongPress: widget.onShare == null
                     ? null
@@ -993,8 +1309,13 @@ class _LyricsState extends State<_Lyrics> {
                   child: AnimatedDefaultTextStyle(
                     style: TextStyle(
                       fontSize: (on ? 21 : 16) * widget.scale,
-                      color: on ? c.primary : c.textSecondary,
+                      color: on
+                          ? c.primary
+                          : c.textSecondary.withValues(
+                              alpha: c.textSecondary.a * fade,
+                            ),
                       fontWeight: on ? FontWeight.w700 : FontWeight.w400,
+                      shadows: on && l.words.isEmpty ? lit : null,
                     ),
                     duration: const Duration(milliseconds: 200),
                     child: Text.rich(
@@ -1006,11 +1327,9 @@ class _LyricsState extends State<_Lyrics> {
                             for (final word in l.words)
                               TextSpan(
                                 text: word['text'],
-                                style: TextStyle(
-                                  color: ms >= word['start']
-                                      ? c.primary
-                                      : c.textSecondary,
-                                ),
+                                style: ms >= word['start']
+                                    ? TextStyle(color: c.primary, shadows: lit)
+                                    : TextStyle(color: c.textSecondary),
                               ),
                           if (a.translation && l.translation.isNotEmpty)
                             TextSpan(

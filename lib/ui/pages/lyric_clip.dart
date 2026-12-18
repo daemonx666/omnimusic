@@ -417,8 +417,9 @@ class _LyricClipState extends State<_LyricClip> {
         'width': width,
         'height': height,
         'fps': fps,
-        'start': r.start,
-        'end': r.end,
+        // A part of an album file starts later in that file.
+        'start': r.start + widget.song.cueStart,
+        'end': r.end + widget.song.cueStart,
       });
       open = true;
       final frames = (r.length * fps / 1000).ceil();

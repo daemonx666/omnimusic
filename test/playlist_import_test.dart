@@ -10,6 +10,7 @@ import 'package:omnimusic/core/plugins/package.dart';
 import 'package:omnimusic/core/sync/journal.dart';
 
 void main() {
+  exportTests();
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   List<String> show(ListedPlaylist list) => [
     for (final t in list.tracks) '${t.title}|${t.artist}|${t.album}|${t.ms}',
@@ -232,5 +233,37 @@ void main() {
       contains('importPlaylist'),
     );
     expect(bundle('').capabilities, isNot(contains('importPlaylist')));
+  });
+}
+
+void exportTests() {
+  test('exported CSV reads back and M3U lists files only', () {
+    final songs = [
+      Song(
+        'l:a',
+        '=Hi, "there"',
+        artist: 'Band',
+        album: 'A',
+        ms: 61000,
+        path: '/m/a.flac',
+      ),
+      Song('p:x:1', 'Online', artist: 'Net', ms: 0),
+      Song(
+        'l:p',
+        'Part',
+        path: '/m/whole.flac',
+        ms: 1000,
+        meta: const {'cueStart': 5},
+      ),
+    ];
+    final csv = PlaylistExport.csv(songs);
+    expect(csv, contains('"\'=Hi, ""there"""'));
+    final back = ListedPlaylist.parse(csv, name: 'x');
+    expect(back.tracks.map((t) => t.title), ['=Hi, "there"', 'Online', 'Part']);
+    expect(back.tracks.first.ms, 61000);
+    expect(back.tracks.first.album, 'A');
+    final m3u = PlaylistExport.m3u(songs);
+    expect(m3u, '#EXTM3U\n#EXTINF:61,Band - =Hi, "there"\n/m/a.flac\n');
+    expect(ListedPlaylist.parse(m3u).tracks.single.title, '=Hi, "there"');
   });
 }

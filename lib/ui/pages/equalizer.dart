@@ -55,7 +55,21 @@ class _EqualizerPageState extends State<_EqualizerPage> {
   Timer? _later;
 
   @override
+  void initState() {
+    super.initState();
+    s.a.addListener(_follow);
+  }
+
+  /// Another output may bring its own curve while the page is open.
+  void _follow() {
+    if (!mounted || _later?.isActive == true) return;
+    // The output shown under the curve may have changed as well.
+    setState(() => draft = s.d.equalizer);
+  }
+
+  @override
   void dispose() {
+    s.a.removeListener(_follow);
     _later?.cancel();
     super.dispose();
   }
@@ -97,13 +111,21 @@ class _EqualizerPageState extends State<_EqualizerPage> {
       selected: draft.on && listEquals(draft.gains, gains),
       onSelected: (_) => _apply(draft.copyWith(on: true, gains: gains)),
     );
-    return Scaffold(
+    final glass = s.a.skin.ambient;
+    final page = Scaffold(
+      // A glass skin shows its ambient light behind this page as well.
+      backgroundColor: glass ? c.background.withValues(alpha: 0) : null,
       appBar: AppBar(
+        backgroundColor: glass ? c.background.withValues(alpha: 0) : null,
+        surfaceTintColor: glass ? c.background.withValues(alpha: 0) : null,
         title: Text(t('均衡器', 'Equalizer')),
         actions: [
-          Switch(
-            value: draft.on,
-            onChanged: (on) => _apply(draft.copyWith(on: on)),
+          Semantics(
+            label: t('启用均衡器', 'Equalizer on'),
+            child: Switch(
+              value: draft.on,
+              onChanged: (on) => _apply(draft.copyWith(on: on)),
+            ),
           ),
           const SizedBox(width: 12),
         ],
@@ -135,16 +157,89 @@ class _EqualizerPageState extends State<_EqualizerPage> {
                       ),
                   ],
                 ),
-                const SizedBox(height: 20),
-                SizedBox(
-                  height: 70,
-                  child: CustomPaint(
-                    painter: _CurvePainter(
-                      draft,
-                      draft.on ? c.primary : c.textDisabled,
-                      c.border,
+                const SizedBox(height: 16),
+                s.panel(
+                  radius: 22,
+                  child: SizedBox(
+                    height: 190,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 14, 14, 10),
+                      child: CustomPaint(
+                        painter: _CurvePainter(
+                          draft,
+                          draft.on ? c.primary : c.textDisabled,
+                          c.border,
+                          label: c.textSecondary,
+                          glow: draft.on ? s.a.skin.glow : 0,
+                        ),
+                      ),
                     ),
                   ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    for (final (i, (title, value, lit)) in [
+                      (
+                        t('前级衰减', 'Preamp'),
+                        '${(draft.headroom == 0 ? 0.0 : draft.headroom).toStringAsFixed(1)} dB',
+                        false,
+                      ),
+                      (
+                        t('峰值提升', 'Peak boost'),
+                        // Negating zero would show -0.0.
+                        draft.headroom == 0
+                            ? '0.0 dB'
+                            : '+${(-draft.headroom).toStringAsFixed(1)} dB',
+                        draft.active,
+                      ),
+                      (
+                        t('防破音', 'Clipping guard'),
+                        draft.active ? t('已保护', 'On') : t('未启用', 'Off'),
+                        draft.active,
+                      ),
+                    ].indexed) ...[
+                      if (i > 0) const SizedBox(width: 10),
+                      Expanded(
+                        child: s.panel(
+                          radius: 16,
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: c.textSecondary,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    value,
+                                    style: TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                      color: lit ? c.primary : c.text,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 8),
                 SizedBox(
@@ -221,6 +316,24 @@ class _EqualizerPageState extends State<_EqualizerPage> {
                     ),
                   ],
                 ),
+                if (s.a.output case final route?)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(t('按播放设备分别保存', 'Keep one per output')),
+                    subtitle: Text(
+                      '${t('当前', 'Now')}：${switch (route.kind) {
+                        'bluetooth' => t('蓝牙', 'Bluetooth'),
+                        'wired' => t('有线耳机', 'Wired headphones'),
+                        'usb' => 'USB',
+                        _ => t('扬声器', 'Speaker'),
+                      }}${route.name.isEmpty ? '' : ' · ${route.name}'}',
+                    ),
+                    value: s.a.settings['equalizerByDevice'] == true,
+                    onChanged: (on) => s.guard(() async {
+                      await s.a.setEqualizerByDevice(on);
+                      if (mounted) setState(() => draft = s.d.equalizer);
+                    }),
+                  ),
                 const SizedBox(height: 12),
                 Text(
                   t(
@@ -235,30 +348,95 @@ class _EqualizerPageState extends State<_EqualizerPage> {
         ),
       ),
     );
+    if (!glass) return page;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _Ambient(first: c.primary, second: c.coverAccent, ground: c.background),
+        page,
+      ],
+    );
   }
 }
 
 class _CurvePainter extends CustomPainter {
   final Equalizer value;
   final Color line, axis;
-  const _CurvePainter(this.value, this.line, this.axis);
+
+  /// The dB scale on the left. Without it only the zero line is drawn.
+  final Color? label;
+
+  /// How strongly the curve glows, from the skin.
+  final double glow;
+  const _CurvePainter(
+    this.value,
+    this.line,
+    this.axis, {
+    this.label,
+    this.glow = 0,
+  });
+
+  static const _low = 22.0, _high = 19000.0, _range = 18.0;
+
+  static double _x(double frequency, double width) =>
+      width * math.log(frequency / _low) / math.log(_high / _low);
 
   @override
   void paint(Canvas canvas, Size size) {
-    final middle = size.height / 2;
-    canvas.drawLine(
-      Offset(0, middle),
-      Offset(size.width, middle),
-      Paint()..color = axis,
-    );
+    final scale = label == null ? 0.0 : 30.0;
+    final width = size.width - scale, middle = size.height / 2;
+    double y(double db) => middle - db.clamp(-_range, _range) / _range * middle;
+    canvas.save();
+    canvas.translate(scale, 0);
+    for (final db
+        in label == null ? const [0.0] : const [12.0, 6.0, 0.0, -6.0, -12.0]) {
+      canvas.drawLine(
+        Offset(0, y(db)),
+        Offset(width, y(db)),
+        Paint()
+          ..color = db == 0 ? axis : axis.withValues(alpha: axis.a * .45)
+          ..strokeWidth = 1,
+      );
+      if (label case final color?) {
+        final text = TextPainter(
+          text: TextSpan(
+            text: db > 0 ? '+${db.round()}' : '${db.round()}',
+            style: TextStyle(
+              fontSize: 10,
+              color: color,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        text.paint(canvas, Offset(-text.width - 8, y(db) - text.height / 2));
+      }
+    }
     final path = Path();
     const steps = 96;
     for (int i = 0; i <= steps; i++) {
-      final frequency = 22 * math.pow(19000 / 22, i / steps).toDouble();
+      final frequency = _low * math.pow(_high / _low, i / steps).toDouble();
       // Neighbouring bands can add up to more than one band allows.
-      final db = value.responseAt(frequency).clamp(-18.0, 18.0);
-      final x = size.width * i / steps, y = middle - db / 18 * middle;
-      i == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
+      final x = width * i / steps, top = y(value.responseAt(frequency));
+      i == 0 ? path.moveTo(x, top) : path.lineTo(x, top);
+    }
+    if (label != null) {
+      final area = Path.from(path)
+        ..lineTo(width, middle)
+        ..lineTo(0, middle)
+        ..close();
+      canvas.drawPath(area, Paint()..color = line.withValues(alpha: .12));
+    }
+    if (glow > 0) {
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = line.withValues(alpha: .5 * glow)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 8
+          ..strokeJoin = StrokeJoin.round
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+      );
     }
     canvas.drawPath(
       path,
@@ -268,9 +446,23 @@ class _CurvePainter extends CustomPainter {
         ..strokeWidth = 2.5
         ..strokeJoin = StrokeJoin.round,
     );
+    if (label != null) {
+      // A dot on the curve at each band that was moved.
+      final dot = Paint()..color = line;
+      for (final (i, band) in Equalizer.bands.indexed) {
+        if (value.gains[i] == 0) continue;
+        final f = band.toDouble();
+        canvas.drawCircle(Offset(_x(f, width), y(value.responseAt(f))), 4, dot);
+      }
+    }
+    canvas.restore();
   }
 
   @override
   bool shouldRepaint(_CurvePainter old) =>
-      old.value != value || old.line != line || old.axis != axis;
+      old.value != value ||
+      old.line != line ||
+      old.axis != axis ||
+      old.label != label ||
+      old.glow != glow;
 }

@@ -4,6 +4,9 @@ import android.app.*
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -26,6 +29,23 @@ private object PlatformState {
     // One clip at a time, encoded away from the main thread.
     val clipWorker = Executors.newSingleThreadExecutor()
     var clip: ClipEncoder? = null
+    var routes: AudioDeviceCallback? = null
+}
+
+/// The output that plays the music: the newest headset over the speaker.
+private fun outputRoute(audio: AudioManager): Map<String, String> {
+    val outputs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+    fun kind(d: AudioDeviceInfo): Pair<Int, String>? = when (d.type) {
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> 4 to "bluetooth"
+        AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> 3 to "usb"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> 2 to "wired"
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> 1 to "speaker"
+        else -> if (Build.VERSION.SDK_INT >= 31 && d.type == AudioDeviceInfo.TYPE_BLE_HEADSET) 4 to "bluetooth" else null
+    }
+    val best = outputs.mapNotNull { d -> kind(d)?.let { d to it } }.maxByOrNull { it.second.first }
+        ?: return mapOf("kind" to "speaker", "name" to "")
+    val name = if (best.second.second == "bluetooth" || best.second.second == "usb") best.first.productName?.toString() ?: "" else ""
+    return mapOf("kind" to best.second.second, "name" to name)
 }
 
 class MainActivity : AudioServiceActivity() {
@@ -36,10 +56,21 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
-        MethodChannel(engine.dartExecutor.binaryMessenger, "omni/platform").setMethodCallHandler { call, result ->
+        val channel = MethodChannel(engine.dartExecutor.binaryMessenger, "omni/platform")
+        val audio = applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        PlatformState.routes?.let { audio.unregisterAudioDeviceCallback(it) }
+        PlatformState.routes = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = report()
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) = report()
+            fun report() {
+                channel.invokeMethod("outputRoute", outputRoute(audio))
+            }
+        }.also { audio.registerAudioDeviceCallback(it, android.os.Handler(mainLooper)) }
+        channel.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
                     "sdk" -> result.success(Build.VERSION.SDK_INT)
+                    "outputRoute" -> result.success(outputRoute(audio))
                     "space" -> result.success(StatFs(call.arguments as String).availableBytes)
                     "multicast" -> {
                         synchronized(PlatformState) {

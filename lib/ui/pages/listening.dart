@@ -173,6 +173,14 @@ extension _ListeningControls on _Shell {
       'equalizer':
           '${t('均衡器', 'Equalizer')} · ${d.equalizer.on ? curveName(d.equalizer) ?? t('自定义', 'Custom') : t('关闭', 'Off')}',
       'gain': t('逐曲音量校正', 'Track gain'),
+      if (song.path != null &&
+          !song.isPart &&
+          song.ms >= Deck.longAudio.inMilliseconds)
+        'chapters': t('章节', 'Chapters'),
+      'loop': d.loop?.key == song.key
+          ? t('取消循环', 'Stop repeating')
+          : t('循环播放…', 'Repeat a part…'),
+      if (a.lyrics.isNotEmpty) 'timing': t('微调这句歌词', 'Nudge this line'),
       'lyrics': t('匹配歌词', 'Match lyrics'),
       'offset': '${t("歌词偏移", "Lyric offset")} · ${a.lyricOffset} ms',
       'translation': a.translation
@@ -197,6 +205,25 @@ extension _ListeningControls on _Shell {
         await equalizerPage();
       case 'gain':
         await gainControl();
+      case 'chapters':
+        final list = await d.chapters();
+        if (!mounted || d.current?.key != song.key) return;
+        if (list.isEmpty) {
+          toast(t('这个文件没有章节信息', 'This file has no chapters'));
+          return;
+        }
+        final picked = await choose(t('章节', 'Chapters'), {
+          for (final (i, c) in list.indexed)
+            '$i':
+                '${timeLabel(c.at.inMilliseconds)}  ${c.title.isEmpty ? t('第 ${i + 1} 章', 'Chapter ${i + 1}') : c.title}',
+        });
+        if (picked != null && d.current?.key == song.key) {
+          await guard(() => d.seek(list[int.parse(picked)].at));
+        }
+      case 'loop':
+        await loopOptions(song);
+      case 'timing':
+        await nudgeLine(song);
       case 'lyrics':
         await manualLyrics(song);
       case 'offset':
@@ -216,6 +243,105 @@ extension _ListeningControls on _Shell {
         if (target != null) await handoffTo(target);
     }
   });
+
+  /// Repeats one line or a part between two marks, for practice.
+  Future<void> loopOptions(Song song) async {
+    if (d.loop?.key == song.key) {
+      d.clearLoop();
+      return;
+    }
+    final lines = a.lyrics, index = Lyric.active(lines, a.lyricTime);
+    final mark = _loopStart?.key == song.key ? _loopStart : null;
+    final choice = await choose(t('循环播放', 'Repeat'), {
+      if (index >= 0) 'line': t('这一句', 'This line'),
+      if (index >= 0 && index + 1 < lines.length)
+        'pair': t('这一句和下一句', 'This line and the next'),
+      if (mark == null)
+        'a':
+            '${t('从这里开始', 'Start here')} · ${timeLabel(d.position.value.inMilliseconds)}'
+      else
+        'b':
+            '${t('到这里结束', 'End here')} · ${timeLabel(mark.at.inMilliseconds)} – ${timeLabel(d.position.value.inMilliseconds)}',
+    });
+    // The song may have ended while the menu was open.
+    if (choice == null || d.current?.key != song.key) return;
+    Duration time(int ms) =>
+        Duration(milliseconds: math.max(0, ms + a.lyricOffset));
+    switch (choice) {
+      case 'line' || 'pair':
+        final last = choice == 'pair' ? index + 1 : index;
+        final end = last + 1 < lines.length
+            ? lines[last + 1].ms
+            : lines[last].ms + 6000;
+        await guard(() => d.setLoop(time(lines[index].ms - 150), time(end)));
+      case 'a':
+        _loopStart = (key: song.key, at: d.position.value);
+        toast(t('再次打开此菜单选择结束点', 'Open this menu again to set the end'));
+      case 'b':
+        final from = mark!.at, to = d.position.value;
+        _loopStart = null;
+        await guard(
+          () => to > from ? d.setLoop(from, to) : d.setLoop(to, from),
+        );
+    }
+  }
+
+  /// Moves the sung line alone and keeps the change as a manual match.
+  Future<void> nudgeLine(Song song) async {
+    final lines = List<Lyric>.of(a.lyrics);
+    final index = Lyric.active(lines, a.lyricTime);
+    if (index < 0) return;
+    var shift = 0;
+    final result = await showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) {
+          void step(int amount) =>
+              update(() => shift = (shift + amount).clamp(-5000, 5000));
+          return AlertDialog(
+            title: Text(t('微调这句歌词', 'Nudge this line')),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                text(lines[index].text, bold: true),
+                const SizedBox(height: 12),
+                Text(
+                  '${shift > 0 ? "+" : ""}$shift ms',
+                  style: Theme.of(ctx).textTheme.titleLarge,
+                ),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  children: [
+                    TextButton(
+                      onPressed: () => step(-100),
+                      child: Text(t('提前 0.1 秒', 'Earlier 0.1 s')),
+                    ),
+                    TextButton(
+                      onPressed: () => step(100),
+                      child: Text(t('推迟 0.1 秒', 'Later 0.1 s')),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(t('取消', 'Cancel')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, shift),
+                child: Text(t('保存', 'Save')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (result == null || result == 0 || d.current?.key != song.key) return;
+    await guard(() => a.bindLyrics(song, nudged(lines, index, result)));
+    toast(t('已保存，可在「匹配歌词」中恢复自动匹配', 'Saved. Use automatic matching to undo.'));
+  }
 
   Future<void> adjustLyrics(Song song) async {
     var offset = a.lyricOffset;

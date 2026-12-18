@@ -51,7 +51,8 @@ class OmniColors extends ThemeExtension<OmniColors> {
     text: Color(0xFF17171C),
     textSecondary: Color(0xFF6B6B76),
     textDisabled: Color(0xFFA9A9B2),
-    primary: Color(0xFF0E9F9A),
+    // Dark enough for white text and for text on white (WCAG AA, 4.5:1).
+    primary: Color(0xFF07726E),
     onPrimary: Color(0xFFFFFFFF),
     primarySoft: Color(0xFFE2F5F4),
     border: Color(0xFFE6E6EA),

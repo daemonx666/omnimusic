@@ -15,6 +15,7 @@ import 'package:omnimusic/core/library/scanner.dart';
 import 'package:omnimusic/core/player/deck.dart';
 import 'package:omnimusic/core/player/equalizer.dart';
 import 'package:omnimusic/core/plugins/plugins.dart';
+import 'package:omnimusic/core/skins/builtin.dart';
 import 'package:omnimusic/core/sync/journal.dart';
 import 'package:omnimusic/core/transfer/lan.dart';
 import 'package:omnimusic/main.dart';
@@ -209,6 +210,162 @@ void main() {
     expect(tester.takeException(), isNull);
   }
 
+  testWidgets('glass pages keep labels and touch targets', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final app = await start(tester, const Size(390, 844));
+    expect(app.skin.glass, isTrue);
+    final problems = <String>[];
+    // Text contrast is checked by calculation in builtin_skin_test: over the
+    // ambient light, the pixel check compares two background shades.
+    Future<void> check(String page) async {
+      for (final (name, rule) in [
+        ('label', labeledTapTargetGuideline),
+        ('size', androidTapTargetGuideline),
+      ]) {
+        final result = await rule.evaluate(tester);
+        if (!result.passed) problems.add('$page/$name: ${result.reason}');
+      }
+    }
+
+    await check('home');
+    await tap(tester, find.text('曲库').last);
+    await check('library');
+    await tap(tester, find.text(app.deck.current!.title).last);
+    await check('player');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(OmniMusicApp(workspace: app));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('设置'));
+    await check('settings');
+    debugPrint(problems.join('\n\n'));
+    expect(problems, isEmpty);
+    semantics.dispose();
+    await stop(tester, app);
+  });
+
+  testWidgets('main pages meet the accessibility guidelines', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final app = await start(tester, const Size(390, 844));
+    // A solid skin, so the pixel contrast check reads real colours.
+    await tester.runAsync(() => app.applySkin(BuiltinSkins.classic));
+    await tester.pumpAndSettle();
+    final problems = <String>[];
+    Future<void> check(String page) async {
+      for (final (name, rule) in [
+        ('label', labeledTapTargetGuideline),
+        ('size', androidTapTargetGuideline),
+        ('contrast', textContrastGuideline),
+      ]) {
+        final result = await rule.evaluate(tester);
+        if (!result.passed) {
+          problems.add('$page/$name: ${result.reason}');
+        }
+      }
+    }
+
+    await check('home');
+    await tap(tester, find.text('曲库').last);
+    await check('library');
+    await tap(tester, find.text(app.deck.current!.title).last);
+    await check('player');
+    await tap(tester, find.byTooltip('播放与歌词'));
+    await tap(tester, find.textContaining('均衡器'));
+    await check('equalizer');
+    await tester.pumpWidget(const SizedBox.shrink());
+    app.settings['playerStyle'] = {'layout': 'portraitLyrics'};
+    await tester.pumpWidget(OmniMusicApp(workspace: app));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text(app.deck.current!.title).last);
+    await check('lyrics');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(OmniMusicApp(workspace: app));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('设置'));
+    await check('settings');
+    debugPrint(problems.join('\n\n'));
+    expect(problems, isEmpty);
+    semantics.dispose();
+    await stop(tester, app);
+  });
+
+  testWidgets('glass skin opens the cover card player', (tester) async {
+    final app = await start(tester, const Size(390, 844));
+    expect(app.skin.glass, isTrue);
+    await tap(tester, find.text('曲库').last);
+    final song = app.deck.current!;
+    await tap(tester, find.text(song.title).last);
+    // The top names the source, the card shows the title and the format.
+    expect(find.text('正在播放'), findsOneWidget);
+    expect(find.text(song.title), findsWidgets);
+    final format = song.path?.split('.').last.toUpperCase();
+    if (format != null) expect(find.text(format), findsOneWidget);
+    expect(find.textContaining('-0:'), findsOneWidget);
+    expect(find.byType(PageView), findsOneWidget);
+    // Paused, the cover settles back a little.
+    expect(
+      tester.widget<AnimatedScale>(find.byType(AnimatedScale)).scale,
+      app.deck.playing ? 1 : .9,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    app.settings['playerStyle'] = {'layout': 'vinyl'};
+    await tester.pumpWidget(OmniMusicApp(workspace: app));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text(song.title).last);
+    expect(find.text('正在播放'), findsNothing);
+    await stop(tester, app);
+  });
+
+  testWidgets('sung words glow only in a glowing skin', (tester) async {
+    final app = await start(tester, const Size(390, 844));
+    app.lyrics = [
+      const Lyric(0, '风穿过窗', '', [
+        {'start': 0, 'text': '风'},
+        {'start': 99999, 'text': '穿过窗'},
+      ]),
+      const Lyric(30000, '下一行'),
+    ];
+    app.settings['playerStyle'] = {'layout': 'vinyl'};
+    await tap(tester, find.text('曲库').last);
+    await tap(tester, find.text(app.deck.current!.title).last);
+    await tester.drag(find.byType(PageView), const Offset(-400, 0));
+    await tester.pumpAndSettle();
+    List<Shadow>? shadowsOf(String word) {
+      for (final e in find.byType(RichText).evaluate()) {
+        final root = (e.widget as RichText).text as TextSpan;
+        Shadow? none;
+        List<Shadow>? found;
+        root.visitChildren((span) {
+          if (span is TextSpan && span.text == word) {
+            found = span.style?.shadows ?? [?none];
+            return false;
+          }
+          return true;
+        });
+        if (found != null) return found;
+      }
+      return null;
+    }
+
+    expect(shadowsOf('风'), isNotEmpty);
+    expect(shadowsOf('穿过窗'), isEmpty);
+    await tester.runAsync(() => app.applySkin(BuiltinSkins.classic));
+    await tester.pumpAndSettle();
+    expect(shadowsOf('风'), isEmpty);
+    await stop(tester, app);
+  });
+
+  testWidgets('large text keeps the main pages usable', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final app = await start(tester, const Size(390, 844));
+    await tap(tester, find.text('曲库').last);
+    await tap(tester, find.text(app.deck.current!.title).last);
+    await tap(tester, find.byTooltip('播放与歌词'));
+    await tap(tester, find.textContaining('均衡器'));
+    expect(find.text('低音增强'), findsOneWidget);
+    await stop(tester, app);
+  });
+
   for (final size in const [Size(1280, 720), Size(390, 844), Size(320, 640)]) {
     testWidgets('equalizer and speed at $size', (tester) async {
       final app = await start(tester, size);
@@ -220,9 +377,20 @@ void main() {
       await tap(tester, find.byTooltip('播放与歌词'));
       await tap(tester, find.textContaining('均衡器'));
       expect(app.deck.equalizer.on, isFalse);
+      expect(find.text('未启用'), findsOneWidget);
+      expect(find.text('0.0 dB'), findsNWidgets(2));
       await tap(tester, find.text('低音增强'));
       await settle(tester, () => app.settings.containsKey('equalizer'));
       expect(app.deck.equalizer.gains, Equalizer.presets['bass']);
+      // The readouts follow the curve: the boost is taken off up front.
+      final headroom = app.deck.equalizer.headroom;
+      expect(headroom, lessThan(0));
+      expect(find.text('已保护'), findsOneWidget);
+      expect(find.text('${headroom.toStringAsFixed(1)} dB'), findsOneWidget);
+      expect(
+        find.text('+${(-headroom).toStringAsFixed(1)} dB'),
+        findsOneWidget,
+      );
       // A vertical slider: drag the highest band up.
       await tester.ensureVisible(find.byType(Slider).last);
       await tester.pumpAndSettle();
@@ -239,6 +407,43 @@ void main() {
       await settle(tester, () => app.deck.equalizer.saved.isNotEmpty);
       expect(app.deck.equalizer.saved.keys, ['车里']);
       await tap(tester, find.text('归零'));
+      expect(app.deck.equalizer.active, isFalse);
+      expect(app.deck.equalizer.saved.keys, ['车里']);
+
+      // Each output keeps its own curve once the switch is on.
+      expect(find.text('按播放设备分别保存'), findsNothing);
+      await app.routeChanged({'kind': 'wired', 'name': ''});
+      await tester.pumpAndSettle();
+      await reach(tester, find.text('按播放设备分别保存'), find.byType(ListView).last);
+      expect(find.text('当前：有线耳机'), findsOneWidget);
+      await tap(tester, find.text('按播放设备分别保存'));
+      // The presets sit at the top of the page. A drag could catch a slider.
+      tester
+          .state<ScrollableState>(find.byType(Scrollable).last)
+          .position
+          .jumpTo(0);
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('低音增强'));
+      await settle(tester, () => app.settings['equalizers']?['wired'] != null);
+      await app.routeChanged({'kind': 'bluetooth', 'name': 'Buds'});
+      await tester.pumpAndSettle();
+      // A new output starts from the current curve.
+      expect(app.deck.equalizer.gains, Equalizer.presets['bass']);
+      await reach(tester, find.text('归零'), find.byType(ListView).last);
+      await tap(tester, find.text('归零'));
+      await settle(
+        tester,
+        () => app.settings['equalizers']?['bluetooth:Buds'] != null,
+      );
+      await app.routeChanged({'kind': 'wired', 'name': ''});
+      await tester.pumpAndSettle();
+      expect(app.deck.equalizer.gains, Equalizer.presets['bass']);
+      expect(
+        tester.widget<Slider>(find.byType(Slider).first).value,
+        Equalizer.presets['bass']!.first,
+      );
+      await app.routeChanged({'kind': 'bluetooth', 'name': 'Buds'});
+      await tester.pumpAndSettle();
       expect(app.deck.equalizer.active, isFalse);
       expect(app.deck.equalizer.saved.keys, ['车里']);
       await stop(tester, app);

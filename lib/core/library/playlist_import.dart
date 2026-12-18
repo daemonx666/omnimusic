@@ -287,7 +287,12 @@ class ListedPlaylist {
     final exact = duration >= 0 && header[duration].endsWith('ms');
     final tracks = <ListedTrack>[], names = <String>{};
     for (final row in rows.skip(1)) {
-      String cell(int at) => at < 0 || at >= row.length ? '' : row[at].trim();
+      String cell(int at) {
+        final value = at < 0 || at >= row.length ? '' : row[at].trim();
+        // Undo the guard that playlist export puts before formula characters.
+        return RegExp(r"^'[=+@]").hasMatch(value) ? value.substring(1) : value;
+      }
+
       if (!_fits(cell(title))) continue;
       if (cell(list).isNotEmpty) names.add(cell(list));
       tracks.add(
@@ -509,4 +514,53 @@ class TrackMatcher {
   return hits(flipped) > hits(matches)
       ? (list: other, matches: flipped)
       : (list: list, matches: matches);
+}
+
+/// Playlist files other players read. Local songs only have paths, so an M3U
+/// file lists those and a CSV file lists every song by name.
+abstract final class PlaylistExport {
+  static String _cell(String value) {
+    // Spreadsheets run cells that start like a formula.
+    var cell = RegExp(r'^[=+@\t\r]').hasMatch(value) ? "'$value" : value;
+    if (cell.contains(RegExp('[",\r\n]'))) {
+      cell = '"${cell.replaceAll('"', '""')}"';
+    }
+    return cell;
+  }
+
+  static String csv(Iterable<Song> songs) {
+    final out = StringBuffer('\ufeffTitle,Artist,Album,Duration\r\n');
+    for (final s in songs) {
+      final seconds = (s.ms / 1000).round();
+      out.write(
+        [
+          _cell(s.title),
+          _cell(s.artist),
+          _cell(s.album),
+          s.ms <= 0
+              ? ''
+              : '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}',
+        ].join(','),
+      );
+      out.write('\r\n');
+    }
+    return out.toString();
+  }
+
+  /// Songs with a file of their own. Parts of an album file are left out, as
+  /// other players would play the whole file.
+  static bool fits(Song s) =>
+      s.path != null && !s.isPart && !s.path!.startsWith('content:');
+
+  static String m3u(Iterable<Song> songs) {
+    final out = StringBuffer('#EXTM3U\n');
+    for (final s in songs.where(fits)) {
+      final name = [s.artist, s.title].where((v) => v.isNotEmpty).join(' - ');
+      out
+        ..write('#EXTINF:${s.ms <= 0 ? -1 : (s.ms / 1000).round()},')
+        ..write(name.replaceAll(RegExp(r'[\r\n]'), ' '))
+        ..write('\n${s.path}\n');
+    }
+    return out.toString();
+  }
 }

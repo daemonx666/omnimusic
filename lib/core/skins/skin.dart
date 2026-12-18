@@ -15,7 +15,10 @@ import 'player_look.dart';
 
 enum PlayerLayout {
   vinyl,
-  portraitLyrics;
+  portraitLyrics,
+
+  /// A large cover card with the title below, as in the glass skin.
+  artwork;
 
   static final _byName = values.asNameMap();
   static PlayerLayout? parse(Object? value) => _byName[value];
@@ -48,10 +51,42 @@ class Skin {
   /// The optional crop of the packaged picture.
   Backdrop get crop => Backdrop.parse(data['background']);
 
+  Json get _surface => object(data['surface'] ?? const {});
+
+  /// Translucent, blurred panels over the page instead of solid ones.
+  bool get glass => _surface['material'] == 'glass';
+
+  /// Blur radius behind translucent bars and panels.
+  double get blur =>
+      ((_surface['blur'] as num?)?.toDouble() ?? (glass ? 24 : 0)).clamp(0, 40);
+
+  /// How strongly active elements glow in the accent colour.
+  double get glow => ((_surface['glow'] as num?)?.toDouble() ?? 0).clamp(0, 1);
+
+  /// Soft light in the accent colours behind every page.
+  bool get ambient => _surface['ambient'] == true;
+
+  /// A rounded tab bar that floats above the page, or one along the edge.
+  bool get floatingTabs =>
+      object(data['navigation'] ?? const {})['tabBar'] == 'floating';
+
+  /// Rows on a shared surface with hairlines, or each row as its own card.
+  bool get plainRows =>
+      object(data['list'] ?? const {})['style'] != 'cards' &&
+      object(data['list'] ?? const {})['style'] != null;
+
+  /// Large page titles in the style of iOS.
+  bool get largeTitles =>
+      object(data['typography'] ?? const {})['largeTitles'] == true;
+
   OmniColors palette(Brightness b) {
     final base = b == Brightness.dark ? OmniColors.dark : OmniColors.light;
+    // A skin may give dark mode its own colours.
+    final set = b == Brightness.dark && data['colorsDark'] is Map
+        ? 'colorsDark'
+        : 'colors';
     Color? parse(String k) {
-      final hex = data['colors']?[k]?.toString();
+      final hex = data[set]?[k]?.toString();
       if (hex == null) return null;
       if (!RegExp(r'^#(?:[\da-fA-F]{6}|[\da-fA-F]{8})$').hasMatch(hex)) {
         if (!warnings.contains(k)) warnings.add(k);
@@ -103,6 +138,11 @@ class Skin {
     }
     for (final key in [
       'colors',
+      'colorsDark',
+      'surface',
+      'navigation',
+      'list',
+      'typography',
       'shape',
       'fonts',
       'icons',
@@ -114,6 +154,34 @@ class Skin {
       }
     }
     if (data['player'] case final Map player) PlayerLook.validate(player);
+    final surface = data['surface'];
+    if (surface is Map) {
+      if (surface['material'] != null &&
+          !{'glass', 'solid'}.contains(surface['material'])) {
+        throw const FormatException('skin.surface.material');
+      }
+      for (final (key, high) in [('blur', 40), ('glow', 1)]) {
+        final v = surface[key];
+        if (v != null && (v is! num || v < 0 || v > high)) {
+          throw FormatException('skin.surface.$key');
+        }
+      }
+      if (surface['ambient'] != null && surface['ambient'] is! bool) {
+        throw const FormatException('skin.surface.ambient');
+      }
+    }
+    if (data['navigation']?['tabBar'] case final Object tabs
+        when !{'floating', 'docked'}.contains(tabs)) {
+      throw const FormatException('skin.navigation.tabBar');
+    }
+    if (data['list']?['style'] case final Object style
+        when !{'plain', 'cards'}.contains(style)) {
+      throw const FormatException('skin.list.style');
+    }
+    if (data['typography']?['largeTitles'] case final Object large
+        when large is! bool) {
+      throw const FormatException('skin.typography.largeTitles');
+    }
     if (data['shape']?['radius'] != null && data['shape']['radius'] is! num) {
       throw const FormatException('skin.shape.radius');
     }

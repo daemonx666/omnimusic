@@ -63,14 +63,44 @@ Inherit from light or dark, use relative asset paths, SVG play/pause icons and T
 }
 ```
 
-- `layout` 支持 `vinyl`（经典黑胶）和 `portraitLyrics`（竖屏歌词），默认 `vinyl`。
+- `layout` 支持 `vinyl`（经典黑胶）、`portraitLyrics`（竖屏歌词）和 `artwork`（封面卡片），默认 `vinyl`，内置的科技玻璃皮肤用 `artwork`。封面卡片布局：
+  - 大封面下方是歌名和歌手，顶部显示专辑名；
+  - 进度条下方居中显示文件格式，右侧显示剩余时间；
+  - 开启频谱时，频谱叠在封面底部；
+  - 暂停时封面略微缩小。
 - `lyricMotion` 支持 `still`（静态）、`bounce`（轻弹）、`shake`（微抖），默认 `bounce`，应用于竖屏歌词。开启系统的减少动态效果时会静态显示。
 - `lyricScale`（0.7–1.6）、`lyricPosition`（-1 靠上，1 靠下）、`motionStrength`（0–2）、`dim`（0–0.8）和 `accent`（#RRGGBB）设置字号、位置、动效强度、背景遮罩和强调色。`backdrop` 可选 `cover` 或 `skin`。均可省略，超出范围时拒绝安装。
 - `background` 另支持 `x`、`y`（-1 至 1）和 `zoom`（1–4），设置图片焦点与缩放。
 - 竖屏歌词默认使用当前曲目的封面作为背景。`colors.coverAccent` 用于无封面时的渐变及高亮，`fonts.display` 用于歌词大字。
 - 通过现有的皮肤插件流程安装并应用。播放页的「播放外观」可分别覆盖布局与动效，也可以设回「跟随皮肤」。布局和动效字段都是可选项，旧皮肤可以继续使用。
 
-Set `player.layout` to `vinyl` or `portraitLyrics`, and `player.lyricMotion` to `still`, `bounce`, or `shake`. Optional `player` fields are `lyricScale`, `lyricPosition`, `motionStrength`, `dim`, `accent` and `backdrop` (`cover` or `skin`). `background` also accepts `x`, `y` and `zoom`. Users may override every `player` default under Player appearance. The portrait layout uses the track's artwork, `colors.coverAccent` for the fallback and highlight, and `fonts.display` for the lyrics.
+Set `player.layout` to `vinyl`, `portraitLyrics` or `artwork` (cover card), and `player.lyricMotion` to `still`, `bounce`, or `shake`. Optional `player` fields are `lyricScale`, `lyricPosition`, `motionStrength`, `dim`, `accent` and `backdrop` (`cover` or `skin`). `background` also accepts `x`, `y` and `zoom`. Users may override every `player` default under Player appearance. The portrait layout uses the track's artwork, `colors.coverAccent` for the fallback and highlight, and `fonts.display` for the lyrics.
+
+### 界面质感 / Chrome
+
+应用自带三套皮肤：「科技玻璃」（默认）、「简约」和「经典」。插件皮肤列在它们后面，用法相同。下面的字段全部可选，省略时保持旧皮肤原样：
+
+```json
+{
+  "base": "dark",
+  "colors": { "primary": "#3EE6D8", "surface": "#14171C" },
+  "colorsDark": { "background": "#000000" },
+  "surface": { "material": "glass", "blur": 28, "glow": 0.6, "ambient": true },
+  "navigation": { "tabBar": "floating" },
+  "list": { "style": "plain" },
+  "typography": { "largeTitles": true }
+}
+```
+
+- `colorsDark`：深色模式单独用的颜色，键与 `colors` 相同。没有时深浅色共用 `colors`。
+- `surface.material`：`glass`（半透明毛玻璃面板）或 `solid`。`blur` 是面板背后的模糊半径（0–40），`glow` 是强调色发光强度（0–1），`ambient` 为 true 时页面背后铺一层强调色的柔光。
+- `navigation.tabBar`：手机底部标签栏用 `floating`（悬浮胶囊）或 `docked`（贴底）。
+- `list.style`：`plain` 或 `cards`。
+- `typography.largeTitles`：页面使用大标题。
+- `colors.surface` 也用于菜单、对话框和底部弹层，必须不透明，否则文字会和下层内容叠在一起。玻璃效果由面板自己叠加。
+- `base` 为 `dark` 或 `light` 时，皮肤固定这一种深浅色，设置里的「外观」选项会隐藏。
+
+Built-in skins are Glass (default), Simple and Classic. Optional chrome fields: `colorsDark`, `surface.material` (`glass` or `solid`), `surface.blur` (0–40), `surface.glow` (0–1), `surface.ambient`, `navigation.tabBar` (`floating` or `docked`), `list.style` (`plain` or `cards`) and `typography.largeTitles`. Keep `colors.surface` opaque: menus and dialogs paint with it. Values out of range are refused at install.
 
 ## 更新、安全与回滚 / Updates, security and rollback
 

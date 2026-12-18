@@ -14,6 +14,7 @@ import '../db/aliases.dart';
 import '../db/store.dart';
 import 'initials.dart';
 import 'metadata_bounds.dart';
+import 'migration.dart';
 import 'vorbis_tags.dart';
 
 export 'initials.dart' show initials;
@@ -138,6 +139,7 @@ typedef ScanResult = ({
   Set<String> absent,
   int failed,
   int total,
+  int encrypted,
 });
 
 ScanResult _scan(
@@ -152,14 +154,17 @@ ScanResult _scan(
 ) {
   final changed = <Json>[];
   final unseen = known.keys.toSet();
+  var encrypted = 0;
   final items =
       (list?.map(File.new) ??
               Directory(root)
                   .listSync(recursive: true, followLinks: false)
                   .whereType<File>())
-          .where(
-            (f) => audioExtensions.contains(p.extension(f.path).toLowerCase()),
-          )
+          .where((f) {
+            final ext = p.extension(f.path).toLowerCase();
+            if (encryptedExtensions.contains(ext)) encrypted++;
+            return audioExtensions.contains(ext);
+          })
           .toList(growable: false);
   updates?.send((processed: 0, total: items.length, saving: false));
   int failed = 0, total = 0;
@@ -261,7 +266,13 @@ ScanResult _scan(
       failed++;
     }
   }
-  return (changed: changed, absent: unseen, failed: failed, total: total);
+  return (
+    changed: changed,
+    absent: unseen,
+    failed: failed,
+    total: total,
+    encrypted: encrypted,
+  );
 }
 
 Future<ScanResult> _runScan(

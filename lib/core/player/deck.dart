@@ -172,6 +172,46 @@ class Deck extends BaseAudioHandler {
     await persist();
   }
 
+  /// A repeated part of the current track, for practice.
+  ({Duration from, Duration to, String key})? loop;
+  bool _looping = false;
+
+  /// Repeats [from] to [to] of the current track until [clearLoop].
+  Future<void> setLoop(Duration from, Duration to) async {
+    final song = current;
+    if (song == null) return;
+    // Stop short of the end, where the decoder may move to the next track.
+    final end = length.value - const Duration(milliseconds: 300);
+    if (length.value > Duration.zero && to > end) to = end;
+    if (to - from < const Duration(milliseconds: 500)) {
+      throw ArgumentError('Loop too short');
+    }
+    loop = (from: from, to: to, key: song.key);
+    _ready = null;
+    events.value++;
+    final at = position.value;
+    if (at < from || at >= to) await seek(from);
+  }
+
+  void clearLoop() {
+    if (loop == null) return;
+    loop = null;
+    events.value++;
+  }
+
+  void _repeat(Duration at) {
+    final part = loop;
+    if (part == null || _looping || opening || !playing) return;
+    if (part.key != current?.key) {
+      loop = null;
+      events.value++;
+      return;
+    }
+    if (at < part.to) return;
+    _looping = true;
+    unawaited(seek(part.from).whenComplete(() => _looping = false));
+  }
+
   Equalizer equalizer = const Equalizer();
   double _headroom = 0;
   Future<void> setEqualizer(Equalizer value) async {
@@ -238,6 +278,90 @@ class Deck extends BaseAudioHandler {
     events.value++;
   }
 
+  /// Long recordings such as audiobooks resume where they were left.
+  static const longAudio = Duration(minutes: 20);
+  final resume = <String, int>{};
+
+  /// Where a long recording continues, a few seconds before it stopped.
+  Duration resumeAt(Song song) {
+    final saved = resume[song.key];
+    if (saved == null || song.ms < longAudio.inMilliseconds) {
+      return Duration.zero;
+    }
+    return Duration(milliseconds: max(0, saved - 5000));
+  }
+
+  /// The places to store when the current place of a long recording changed.
+  Map<String, int>? _keepPlace() {
+    final song = current;
+    if (song == null || song.ms < longAudio.inMilliseconds) return null;
+    final at = position.value.inMilliseconds;
+    final before = resume[song.key];
+    if (at < 30000 || at > song.ms - 30000) {
+      // Barely started or finished: start from the beginning next time.
+      if (before == null) return null;
+      resume.remove(song.key);
+    } else {
+      if (before != null && (before - at).abs() < 4000) return null;
+      resume
+        ..remove(song.key)
+        ..[song.key] = at;
+      while (resume.length > 200) {
+        resume.remove(resume.keys.first);
+      }
+    }
+    return Map.of(resume);
+  }
+
+  /// Chapters the current file declares, such as in an audiobook.
+  Future<List<({String title, Duration at})>> chapters() async {
+    final song = current;
+    final native = player.platform;
+    if (song == null || song.isPart || native is! NativePlayer) return const [];
+    final count = int.tryParse(await native.getProperty('chapter-list/count'));
+    if (count == null || count < 2) return const [];
+    return [
+      for (int i = 0; i < min(count, 500); i++)
+        (
+          title: await native.getProperty('chapter-list/$i/title'),
+          at: Duration(
+            milliseconds:
+                ((double.tryParse(
+                              await native.getProperty('chapter-list/$i/time'),
+                            ) ??
+                            0) *
+                        1000)
+                    .round(),
+          ),
+        ),
+    ];
+  }
+
+  /// Plays whole albums in a random order, each in its track order.
+  Future<void> shuffleAlbums(List<Song> songs) async {
+    final albums = <String, List<Song>>{};
+    for (final song in songs) {
+      final id = song.album.isEmpty
+          ? 'single:${song.key}'
+          : '${song.album}\u0000${song.meta['albumArtist'] ?? song.artist}';
+      (albums[id] ??= []).add(song);
+    }
+    int order(Song s) =>
+        ((s.meta['disc'] as num?)?.toInt() ?? 1) * 10000 +
+        ((s.meta['track'] as num?)?.toInt() ?? 9999);
+    final groups = albums.values.toList()..shuffle(_random);
+    final queue = [
+      for (final group in groups) ...group..sort((a, b) => order(a) - order(b)),
+    ];
+    if (mode == Mode.shuffle) mode = Mode.normal;
+    await replace(queue);
+  }
+
+  final _random = Random();
+
+  /// Where the current song starts inside its file.
+  Duration get _offset => Duration(milliseconds: current?.cueStart ?? 0);
+
   static bool _continuous(Song a, Song b) {
     final first = a.meta['track'], second = b.meta['track'];
     return a.album.isNotEmpty &&
@@ -262,6 +386,7 @@ class Deck extends BaseAudioHandler {
 
   void _crossfade() {
     if (crossfadeSeconds == 0 ||
+        loop != null ||
         _fading ||
         _pending > 0 ||
         !playing ||
@@ -355,7 +480,7 @@ class Deck extends BaseAudioHandler {
     _startAt = Duration.zero;
     _mix = 0;
     position.value = Duration.zero;
-    final known = player.state.duration;
+    final known = current!.isPart ? Duration.zero : player.state.duration;
     length.value = known > Duration.zero
         ? known
         : Duration(milliseconds: current!.ms);
@@ -526,6 +651,11 @@ class Deck extends BaseAudioHandler {
       rate = speed.toDouble().clamp(rateRange.$1, rateRange.$2);
     }
     _headroom = equalizer.headroom;
+    final kept = await db.read('app', 'resume');
+    resume.addAll({
+      for (final e in kept.entries)
+        if (e.value is int) e.key: e.value as int,
+    });
     await onCreate?.call(player);
     try {
       await _tune(player);
@@ -595,7 +725,7 @@ class Deck extends BaseAudioHandler {
       }),
       decoder.stream.duration.listen((d) {
         if (idle()) return;
-        if (d > Duration.zero) length.value = d;
+        if (d > Duration.zero && current?.isPart != true) length.value = d;
       }),
       decoder.stream.error.listen((message) {
         if (idle()) return;
@@ -604,6 +734,8 @@ class Deck extends BaseAudioHandler {
       decoder.stream.position.listen((d) {
         if (idle()) return;
         if (opening || !loaded || _closed) return;
+        d -= _offset;
+        if (d < Duration.zero) d = Duration.zero;
         position.value = d;
         if (!_advanced && playing && d > _startAt) {
           _advanced = true;
@@ -614,6 +746,7 @@ class Deck extends BaseAudioHandler {
           _lastSave = now();
           persist();
         }
+        _repeat(d);
         _crossfade();
       }),
       decoder.stream.playlist.listen((list) {
@@ -652,6 +785,14 @@ class Deck extends BaseAudioHandler {
           final hasNext =
               index - _base + 1 < groupSize ||
               (groupSize > 1 && player.state.playlistMode == PlaylistMode.loop);
+          final part = loop;
+          if (part != null && part.key == current?.key && !stopAfterTrack) {
+            // The end of the loop lies past the last decoded frame.
+            unawaited(
+              select(index, at: part.from, automatic: true, continuation: true),
+            );
+            return;
+          }
           if (stopAfterTrack || _finishing) {
             unawaited(_finishSleep());
           } else if (hasNext) {
@@ -724,6 +865,7 @@ class Deck extends BaseAudioHandler {
   bool loaded = false;
   Future<void> persist() {
     if (_tentativeHandoff == actionVersion) return Future<void>.value();
+    final listened = _keepPlace();
     final separate = tracks.length > systemQueueLimit;
     final revision = _queueRevision;
     final state = <String, dynamic>{
@@ -751,6 +893,7 @@ class Deck extends BaseAudioHandler {
       } else {
         await db.put('app', 'playback', state);
       }
+      if (listened != null) await db.put('app', 'resume', listened);
     });
     _saveTail = operation.catchError((Object e) => error(e.toString()));
     return operation;
@@ -878,6 +1021,7 @@ class Deck extends BaseAudioHandler {
   }) async {
     if (i < 0 || i >= tracks.length) return;
     if (!automatic) _actions++;
+    if (at == Duration.zero && !continuation) at = resumeAt(tracks[i]);
     final epoch = ++_epoch;
     if (!continuation) _counted = false;
     _advanced = false;
@@ -910,8 +1054,12 @@ class Deck extends BaseAudioHandler {
           at == Duration.zero &&
           tracks.length > 1 &&
           tracks.length <= 50 &&
-          tracks.every((s) => s.path != null);
-      final group = [at > Duration.zero ? first.copyWith(start: at) : first];
+          tracks.every((s) => s.path != null && !s.isPart);
+      final group = [
+        at > Duration.zero
+            ? first.copyWith(start: (first.start ?? Duration.zero) + at)
+            : first,
+      ];
       if (!stopAfterTrack && mode != Mode.one && mode != Mode.shuffle) {
         final checked = <String>{?tracks[i].path};
         final following = await _following(
@@ -997,10 +1145,13 @@ class Deck extends BaseAudioHandler {
     }
     final checked = readable ?? {};
     var previous = tracks[i];
+    // A part of an album file plays alone. Its offset applies to one load.
+    if (previous.isPart) return group;
     final batch = tracks.skip(i + 1).take(49).toList(growable: false);
     for (final candidate in batch) {
       final path = candidate.path;
       if (path == null ||
+          candidate.isPart ||
           crossfadeSeconds > 0 && !_continuous(previous, candidate) ||
           checked.add(path) && !await _readable(path)) {
         break;
@@ -1318,7 +1469,7 @@ class Deck extends BaseAudioHandler {
         _startAt = position;
         _clearProbe();
       }
-      if (loaded) await player.seek(position);
+      if (loaded) await player.seek(position + _offset);
       if (epoch != _epoch) return;
       this.position.value = position;
       if (was) await _fade(true);
@@ -1417,7 +1568,11 @@ Future<Media> localFile(Song song) async {
   if (song.path == null || !await _readable(song.path!)) {
     throw const FileSystemException('File unavailable');
   }
-  return Media(Uri.file(song.path!).toString());
+  return Media(
+    Uri.file(song.path!).toString(),
+    start: song.isPart ? Duration(milliseconds: song.cueStart) : null,
+    end: song.cueEnd == null ? null : Duration(milliseconds: song.cueEnd!),
+  );
 }
 
 class _HandoffCancelled implements Exception {
