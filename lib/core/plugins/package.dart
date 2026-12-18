@@ -386,6 +386,14 @@ export async function search(args){
   return {tracks:(result?.data||[]).map(x=>({...x,duration:typeof x.duration==="number"?x.duration*1000:0}))};
 }
 ''',
+          if (media && RegExp(r'\bimportMusicSheet\b').hasMatch(js))
+            r'''
+export async function importPlaylist(args){
+  if(typeof module.exports.importMusicSheet!=="function")throw Error("Unsupported MusicFree importMusicSheet");
+  const rows=await module.exports.importMusicSheet(args.url);
+  return {tracks:(Array.isArray(rows)?rows:[]).map(x=>({...x,duration:typeof x.duration==="number"?x.duration*1000:0}))};
+}
+''',
           if (lyrics)
             r'''
 export async function searchLyrics(args){

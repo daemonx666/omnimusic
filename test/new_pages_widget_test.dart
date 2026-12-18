@@ -67,6 +67,28 @@ class _Deck extends Deck {
   Future<void> setCrossfade(int seconds) async => crossfadeSeconds = seconds;
 }
 
+/// Answers for one made-up online source without a script engine.
+class _Online extends Plugins {
+  _Online(super.db, super.root, super.changed, super.prompt, super.log);
+  final queries = <String>[];
+  void enable() => installed['cloud'] = {
+    'id': 'cloud',
+    'name': '云音源',
+    'enabled': true,
+    'features': ['search', 'importPlaylist'],
+  };
+  @override
+  Future<dynamic> call(String id, String fn, [Json args = const {}]) async {
+    if (id != 'cloud') return super.call(id, fn, args);
+    final tracks = [
+      {'id': '1', 'title': '远山', 'artist': '青空', 'duration': 93000},
+    ];
+    if (fn == 'importPlaylist') return {'name': '链接歌单', 'tracks': tracks};
+    queries.add(args['query']);
+    return {'tracks': '${args['query']}'.startsWith('远山') ? tracks : []};
+  }
+}
+
 void main() {
   // Each test uses its own database.
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -98,7 +120,7 @@ void main() {
         'folder': '${dir.path}/music',
         'roots': ['${dir.path}/music'],
       });
-      app.plugins = Plugins(app.db, app.home, app.changed, (_) {}, app.log);
+      app.plugins = _Online(app.db, app.home, app.changed, (_) {}, app.log);
       app.deck = _Deck(app.db, localFile, app.log);
       app.journal = Journal(app.db, 'local');
       app.scanner = Scanner(app.db, '${dir.path}/covers');
@@ -219,6 +241,70 @@ void main() {
       await tap(tester, find.text('归零'));
       expect(app.deck.equalizer.active, isFalse);
       expect(app.deck.equalizer.saved.keys, ['车里']);
+      await stop(tester, app);
+    });
+
+    testWidgets('playlist import, search and resume at $size', (tester) async {
+      final app = await start(tester, size);
+      final plugins = app.plugins as _Online;
+      final known = app.local.first;
+      await tap(tester, find.text('曲库').last);
+      await tap(tester, find.text('导入歌单'));
+      await tap(tester, find.text('粘贴歌曲列表或歌单链接'));
+      await tester.enterText(
+        find.byType(TextField).last,
+        '${known.artist} - ${known.title}\n青空 - 远山\n某人 - 找不到的歌',
+      );
+      await tap(tester, find.text('识别'));
+      // The library shows that this list starts with the artist.
+      expect(find.text('找到 1 / 3 首'), findsOneWidget);
+      expect(find.text('远山 · 青空'), findsOneWidget);
+      expect(find.text('在已启用的音源中查找'), findsNothing);
+      await tester.enterText(find.byType(TextField), '我的旅行');
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('导入 1 首'));
+      await settle(tester, () => app.journal.playlists.isNotEmpty);
+      final mix = app.journal.playlists.values.single;
+      expect(mix.name, '我的旅行');
+      expect(mix.entries.values, [known.key]);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      // With a source enabled, the playlist menu continues the search.
+      plugins.enable();
+      await tap(tester, find.byTooltip('管理'));
+      await settle(
+        tester,
+        () => find.text('继续查找未找到的 2 首').evaluate().isNotEmpty,
+      );
+      await tap(tester, find.text('继续查找未找到的 2 首'));
+      await tap(tester, find.text('在已启用的音源中查找'));
+      await settle(tester, () => find.text('找到 1 / 2 首').evaluate().isNotEmpty);
+      expect(plugins.queries, ['远山 青空', '找不到的歌 某人']);
+      await tap(tester, find.text('导入 1 首'));
+      await settle(
+        tester,
+        () => app.journal.playlists[mix.id]!.entries.length == 2,
+      );
+      expect(app.journal.playlists[mix.id]!.entries.values, [
+        known.key,
+        'p:cloud:1',
+      ]);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      // A link is read by the plugin the user picks.
+      await tap(tester, find.text('曲库').last);
+      await tap(tester, find.text('导入歌单'));
+      await tap(tester, find.text('粘贴歌曲列表或歌单链接'));
+      await tester.enterText(
+        find.byType(TextField).last,
+        '分享歌单 https://music.example.com/list?id=1 （来自客户端）',
+      );
+      await tap(tester, find.text('识别'));
+      await tap(tester, find.text('云音源'));
+      await settle(tester, () => find.text('找到 1 / 1 首').evaluate().isNotEmpty);
+      expect(find.text('链接歌单'), findsOneWidget);
       await stop(tester, app);
     });
 

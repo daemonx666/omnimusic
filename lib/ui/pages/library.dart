@@ -610,7 +610,14 @@ extension _Library on _Shell {
   }
 
   Future<void> manageList(Mix list) async {
+    final missing = await a.collections.pendingImport(list.id);
+    if (!mounted) return;
     final action = await choose(list.name, {
+      if (missing.isNotEmpty)
+        4: t(
+          '继续查找未找到的 ${missing.length} 首',
+          'Find ${missing.length} missing tracks',
+        ),
       1: t('重命名', 'Rename'),
       3: t('导出歌单快照', 'Export snapshot'),
       2: t('删除歌单', 'Delete playlist'),
@@ -622,9 +629,12 @@ extension _Library on _Shell {
       }
     } else if (action == 3) {
       await guard(() => exportPlaylist(list));
+    } else if (action == 4) {
+      await resumeImport(list, missing);
     } else if (action == 2 &&
         await confirm(t('删除歌单', 'Delete playlist'), list.name)) {
       await a.journal.edit('delete', list: list.id);
+      await a.collections.forgetImport(list.id);
       go(2);
     }
     redraw();
@@ -1122,6 +1132,11 @@ extension _Library on _Shell {
                         ),
                         label: Text(t('重复曲目', 'Duplicates')),
                         onPressed: duplicateTracks,
+                      ),
+                      ActionChip(
+                        avatar: const Icon(Icons.playlist_add, size: 17),
+                        label: Text(t('导入歌单', 'Import playlist')),
+                        onPressed: importPlaylist,
                       ),
                       if (mobile)
                         ActionChip(

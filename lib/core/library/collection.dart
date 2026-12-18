@@ -7,6 +7,7 @@ import '../db/store.dart';
 import '../sync/journal.dart';
 import 'aggregate.dart';
 import 'health.dart';
+import 'playlist_import.dart';
 import 'scanner.dart';
 
 class SmartRule {
@@ -193,6 +194,83 @@ class CollectionTools {
     lastSnapshot = id;
     return id;
   }
+
+  /// Creates a playlist from matched tracks. Songs that were not found are
+  /// kept aside on this device, so a later search can put them in place.
+  Future<String> importList(String name, List<(ListedTrack, Song?)> rows) =>
+      _import(null, name, rows);
+
+  Future<void> resumeImport(String list, List<(ListedTrack, Song?)> rows) =>
+      _import(list, '', rows);
+
+  Future<String> _import(
+    String? list,
+    String name,
+    List<(ListedTrack, Song?)> rows,
+  ) async {
+    final found = rows.where((row) => row.$2 != null);
+    if (list == null && (name.trim().isEmpty || found.isEmpty)) {
+      throw const FormatException('Empty snapshot');
+    }
+    if (list != null && !journal.playlists.containsKey(list)) {
+      throw StateError('Playlist has changed');
+    }
+    final id = list ?? uid();
+    final places = list == null ? null : await _pending(list);
+    if (places != null && places.length != rows.length) {
+      throw StateError('Playlist has changed');
+    }
+    for (final row in found) {
+      await db.retainSource(row.$2!);
+    }
+    await db.transaction(() async {
+      // Work backwards: a missing song belongs in front of the next entry.
+      final edits = <Json>[], missing = <Json>[];
+      String? next, gap;
+      for (int i = rows.length - 1; i >= 0; i--) {
+        final (track, song) = rows[i];
+        final place = places?[i]['before'] as String?;
+        if (places != null && place != gap) next = null;
+        gap = place;
+        if (song == null) {
+          missing.add({...track.data, 'before': next ?? place});
+          continue;
+        }
+        final item = uid();
+        edits.add({
+          'type': 'add',
+          'list': id,
+          'item': item,
+          'before': ?place,
+          'song': song.publicData,
+        });
+        next = item;
+      }
+      await journal.batch([
+        if (list == null)
+          {'type': 'create', 'list': id, 'item': uid(), 'name': name.trim()},
+        ...edits.reversed,
+      ]);
+      if (missing.isEmpty) {
+        await db.remove('imports', id);
+      } else {
+        await db.put('imports', id, {'tracks': missing.reversed.toList()});
+      }
+    });
+    return id;
+  }
+
+  Future<List<Json>> _pending(String list) async {
+    final rows = (await db.read('imports', list))['tracks'];
+    return rows is List ? rows.map(object).toList() : const [];
+  }
+
+  /// The songs an import could not find yet.
+  Future<List<ListedTrack>> pendingImport(String list) async => [
+    for (final row in await _pending(list)) ListedTrack.parse(row),
+  ];
+
+  Future<void> forgetImport(String list) => db.remove('imports', list);
 
   Future<void> undoFreeze() async {
     final record = await db.read('app', 'snapshot');

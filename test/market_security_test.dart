@@ -169,7 +169,8 @@ void main() {
 // @omnimusic {"adapter":"musicfree","id":"test.musicfree","permissions":{"network":[]}}
 module.exports = {
   getMediaSource: (item, quality) => ({url: "https://example.org/" + item.id + "/" + quality}),
-  search: () => ({data: [{id: "one", title: "One", duration: 3}]})
+  search: () => ({data: [{id: "one", title: "One", duration: 3}]}),
+  importMusicSheet: async (url) => url.includes("list") ? [{id: "two", title: "Two", duration: 4}] : null
 };
 ''');
     final lx = Bundle.script('lx.js', '''
@@ -199,6 +200,16 @@ window.lx.send(window.lx.EVENT_NAMES.inited, {status: true, sources: {test: {act
       }))['tracks'][0]['duration'],
       3000,
     );
+    final linked = await plugins.call(musicFree.id, 'importPlaylist', {
+      'url': 'https://example.org/list/1',
+    });
+    expect(linked['tracks'], [
+      {'id': 'two', 'title': 'Two', 'duration': 4000},
+    ]);
+    final unknown = await plugins.call(musicFree.id, 'importPlaylist', {
+      'url': 'https://example.org/other',
+    });
+    expect(unknown['tracks'], isEmpty);
     expect(
       () => Bundle.script('unsupported.js', 'module.exports = {};'),
       throwsFormatException,

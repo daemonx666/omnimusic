@@ -9,10 +9,13 @@ final _versions = RegExp(
   caseSensitive: false,
 );
 
+/// The words in a title or album that tell two recordings apart.
+Set<String> recordingVersions(String text) => {
+  for (final m in _versions.allMatches(_canonical(text))) m[0]!,
+};
+
 String _version(Song s) => {
-  ..._versions
-      .allMatches(_canonical('${s.title} ${s.album}'))
-      .map((m) => m[0]!),
+  ...recordingVersions('${s.title} ${s.album}'),
   if (s.meta['version'] is String) _canonical(s.meta['version']),
 }.join('/');
 

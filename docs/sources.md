@@ -80,7 +80,7 @@ export function stream({ id }) {
 
 ## MusicFree / LX 适配子集
 
-可在单文件第一行显式添加 `// @omnimusic` JSON 声明：`adapter` 为 `musicfree` 或 `lx`，`permissions.network` 为允许请求的域名列表；LX 另需 `lxSource`。MusicFree 子集支持 `module.exports.getMediaSource(item, quality)` 与可选 `search(query, page, "music")`。歌词插件可单独导出 `getLyric(item)`，支持 LRC 字符串、`rawLrc`、译文、结构化 `lines` 及逐字时间，提供只读的结构化歌词能力标识。LX 子集支持 `lx.on` 请求事件、`lx.send` 初始化通知以及通过域名权限检查的 `lx.request`。音质、曲目标识与基本元数据会传入适配器。`require`、动态 import、eval 和未实现的宿主能力不支持，其他 MusicFree/LX 插件仍可能失败。识别、静态检查或声明适配器不代表经过实测兼容；请先审阅代码及权限。以下是声明形式，域名按插件实际需要填写：
+可在单文件第一行显式添加 `// @omnimusic` JSON 声明：`adapter` 为 `musicfree` 或 `lx`，`permissions.network` 为允许请求的域名列表；LX 另需 `lxSource`。MusicFree 子集支持 `module.exports.getMediaSource(item, quality)` 与可选 `search(query, page, "music")`、`importMusicSheet(url)`。后者用于「导入歌单」读取链接，此前装过的插件需重新安装才会出现。歌词插件可单独导出 `getLyric(item)`，支持 LRC 字符串、`rawLrc`、译文、结构化 `lines` 及逐字时间，提供只读的结构化歌词能力标识。LX 子集支持 `lx.on` 请求事件、`lx.send` 初始化通知以及通过域名权限检查的 `lx.request`。音质、曲目标识与基本元数据会传入适配器。`require`、动态 import、eval 和未实现的宿主能力不支持，其他 MusicFree/LX 插件仍可能失败。识别、静态检查或声明适配器不代表经过实测兼容；请先审阅代码及权限。以下是声明形式，域名按插件实际需要填写：
 
 ```javascript
 // @omnimusic {"adapter":"musicfree","id":"example.musicfree","permissions":{"network":[]}}
@@ -91,7 +91,7 @@ module.exports = {
 };
 ```
 
-MusicFree and LX imports require an explicit first-line `@omnimusic` declaration and network domain permissions; LX also needs `lxSource`. MusicFree supports getMediaSource with optional music search, plus standalone getLyric with LRC, translations and structured lines. The adapter implements only the APIs listed above. Detection and static inspection do not prove that a third-party script works. See the public [MusicFree plugin protocol](https://musicfree.catcat.work/en/plugin/protocol.html) for the original interface.
+MusicFree and LX imports require an explicit first-line `@omnimusic` declaration and network domain permissions; LX also needs `lxSource`. MusicFree supports getMediaSource with optional music search and importMusicSheet, plus standalone getLyric with LRC, translations and structured lines. The adapter implements only the APIs listed above. Detection and static inspection do not prove that a third-party script works. See the public [MusicFree plugin protocol](https://musicfree.catcat.work/en/plugin/protocol.html) for the original interface.
 
 LX 测试会读取官方 FAQ 并将示例中的接口地址替换为本机 HTTP 测试服务。参考代码不随本仓库分发。下列命令默认读取同级目录 music-player-refs，也可用 MUSIC_PLAYER_REFS 指定包含两个参考仓库的父目录。本轮核对的是 Apache-2.0 项目 lx-music-desktop 的 `84b463818107c13933505d937519f3554225f537` 和 MusicFree 的 `723c61bf1023e1747b56cf0f39cc949f22ce40d3`。
 

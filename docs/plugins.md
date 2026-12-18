@@ -35,6 +35,7 @@ Use a single ES module with named exports. Each call receives one object and ret
 | home, browse | page for browse | sections with tracks |
 | lyrics | id | lrc, translation or lines |
 | searchLyrics | title, artist, album, duration | lrc, translation or lines |
+| importPlaylist | url | name (optional), tracks |
 | signIn, account, signOut | empty object | account or null |
 | setSetting | key, value | optional JSON |
 
