@@ -37,18 +37,27 @@ def parse_sample(raw):
             raise ValueError("Missing Android measurement: " + pattern.split("(")[0])
         return match.group(1)
 
+    process = int(pid.strip())
+    memory_process = field(r"MEMINFO in pid (\d+) \[" + re.escape(PACKAGE) + r"\]", memory)
+    if process != int(memory_process):
+        raise ValueError("Process changed during Android measurement")
+    pss = int(field(r"TOTAL PSS:\s*(\d+)", memory))
+    rss = int(field(r"TOTAL RSS:\s*(\d+)", memory))
+    if min(pss, rss) <= 0:
+        raise ValueError("Invalid Android memory reading")
+
     return {
         "uptime": float(uptime.split()[0]),
         "display": field(r"mWakefulness=(\w+)", power),
         "keyguard": bool(re.search(r"\bshowing=true\b", power)),
         **({"foreground": "omni-foreground=yes" in power}
            if "omni-foreground=" in power else {}),
-        "pid": int(pid.strip()),
+        "pid": process,
         "state": field(r"state=PlaybackState\s*\{state=(\w+)", session),
         "item": int(field(r"active item id=(-?\d+)", session)),
         "updated": int(field(r"updated=(\d+)", session)),
-        "pss_kib": int(field(r"TOTAL PSS:\s*(\d+)", memory)),
-        "rss_kib": int(field(r"TOTAL RSS:\s*(\d+)", memory)),
+        "pss_kib": pss,
+        "rss_kib": rss,
     }
 
 
@@ -58,7 +67,9 @@ def read_device(serial, foreground=False):
         "cat /proc/uptime",
         "dumpsys power | grep mWakefulness=; dumpsys window policy | grep 'showing='",
         "pidof " + PACKAGE, "dumpsys media_session",
-        "dumpsys meminfo " + PACKAGE,
+        # Read system accounting directly. Asking the app to dump its own
+        # heap can trigger GC on every sample and time out under load.
+        "dumpsys -t 20 meminfo --local -s " + PACKAGE,
     ]
     if foreground:
         commands[1] += (

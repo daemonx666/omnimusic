@@ -321,10 +321,15 @@ extension _Personal on _Shell {
     if (action == 'remove') {
       if (!await confirm(
         t('移除音源？', 'Disconnect?'),
-        t(
-          '同时清除本机凭据，保留歌单中的曲目。',
-          'Credentials will be removed. Playlist entries are kept.',
-        ),
+        server.kind == ServerKind.rss
+            ? t(
+                '将清除本机凭据和已听标记，保留歌单中的单集。',
+                'Credentials and played marks will be removed. Playlist entries are kept.',
+              )
+            : t(
+                '同时清除本机凭据，保留歌单中的曲目。',
+                'Credentials will be removed. Playlist entries are kept.',
+              ),
       )) {
         return;
       }
@@ -342,8 +347,14 @@ extension _Personal on _Shell {
       (path: '', title: server.name),
     ];
     var offset = 0;
-    Future<Catalog> page() =>
-        a.personal.list(server.id, folder: stack.last.path, offset: offset);
+    final podcast = server.kind == ServerKind.rss;
+    var unplayedOnly = false;
+    Future<Catalog> page() => a.personal.list(
+      server.id,
+      folder: stack.last.path,
+      offset: offset,
+      unplayedOnly: unplayedOnly,
+    );
     var result = page();
     final selected = await showDialog<({List<Song> songs, int at})>(
       context: context,
@@ -368,6 +379,18 @@ extension _Personal on _Shell {
                     icon: const Icon(Icons.arrow_back),
                   ),
                 Expanded(child: text(stack.last.title, bold: true, size: 17)),
+                if (podcast)
+                  icon(
+                    unplayedOnly ? Icons.filter_list_off : Icons.filter_list,
+                    () {
+                      unplayedOnly = !unplayedOnly;
+                      load(0);
+                    },
+                    unplayedOnly
+                        ? t('显示全部单集', 'Show all episodes')
+                        : t('只看未听', 'Show unplayed only'),
+                    color: unplayedOnly ? c.primary : null,
+                  ),
               ],
             ),
             content: SizedBox(
@@ -392,58 +415,103 @@ extension _Personal on _Shell {
                   }
                   final data = snap.requireData;
                   final folders = data.folders.entries.toList();
-                  return ListView.builder(
-                    key: ValueKey((stack.last.path, offset)),
-                    itemCount: folders.length + data.tracks.length + 1,
-                    itemBuilder: (_, i) {
-                      if (i < folders.length) {
-                        final entry = folders[i];
-                        return ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.folder_outlined),
-                          title: text(entry.value),
-                          onTap: () {
-                            stack.add((path: entry.key, title: entry.value));
-                            load(0);
-                          },
-                        );
-                      }
-                      final n = i - folders.length;
-                      if (n == data.tracks.length) {
-                        return Wrap(
-                          alignment: WrapAlignment.center,
-                          children: [
-                            if (i == 0) Text(t('未找到音频', 'No audio found')),
-                            if (offset > 0)
-                              TextButton(
-                                onPressed: () =>
-                                    load(math.max(0, offset - 100)),
-                                child: Text(t('上页', 'Previous')),
-                              ),
-                            if (data.more)
-                              TextButton(
-                                onPressed: () => load(offset + 100),
-                                child: Text(t('下页', 'Next')),
-                              ),
-                          ],
-                        );
-                      }
-                      final s = data.tracks[n];
-                      return ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: text(s.title, bold: true),
-                        subtitle: text(
-                          s.artist.isEmpty ? s.album : s.artist,
-                          size: 12,
-                          color: c.textSecondary,
-                        ),
-                        trailing: icon(
-                          Icons.more_horiz,
-                          () => menu(s),
-                          t('更多', 'More'),
-                        ),
-                        onTap: () =>
-                            Navigator.pop(ctx, (songs: data.tracks, at: n)),
+                  return ListenableBuilder(
+                    listenable: a,
+                    builder: (_, _) {
+                      final tracks = unplayedOnly
+                          ? data.tracks
+                                .where((s) => !a.personal.played(s))
+                                .toList()
+                          : data.tracks;
+                      return ListView.builder(
+                        key: ValueKey((stack.last.path, offset, unplayedOnly)),
+                        itemCount: folders.length + tracks.length + 1,
+                        itemBuilder: (_, i) {
+                          if (i < folders.length) {
+                            final entry = folders[i];
+                            return ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: const Icon(Icons.folder_outlined),
+                              title: text(entry.value),
+                              onTap: () {
+                                stack.add((
+                                  path: entry.key,
+                                  title: entry.value,
+                                ));
+                                load(0);
+                              },
+                            );
+                          }
+                          final n = i - folders.length;
+                          if (n == tracks.length) {
+                            return Wrap(
+                              alignment: WrapAlignment.center,
+                              children: [
+                                if (i == 0 && !data.more)
+                                  Text(
+                                    unplayedOnly
+                                        ? offset == 0
+                                              ? t(
+                                                  '没有未听单集',
+                                                  'No unplayed episodes',
+                                                )
+                                              : t(
+                                                  '本页已听完',
+                                                  'No more episodes on this page',
+                                                )
+                                        : t('未找到音频', 'No audio found'),
+                                  ),
+                                if (offset > 0)
+                                  TextButton(
+                                    onPressed: () =>
+                                        load(math.max(0, offset - 100)),
+                                    child: Text(t('上页', 'Previous')),
+                                  ),
+                                if (data.more)
+                                  TextButton(
+                                    onPressed: () =>
+                                        load(offset + tracks.length),
+                                    child: Text(t('下页', 'Next')),
+                                  ),
+                              ],
+                            );
+                          }
+                          final s = tracks[n];
+                          final played = podcast && a.personal.played(s);
+                          return ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: podcast
+                                ? icon(
+                                    played
+                                        ? Icons.check_circle
+                                        : Icons.radio_button_unchecked,
+                                    () => guard(
+                                      () => a.personal.markPlayed(s, !played),
+                                    ),
+                                    played
+                                        ? t('已听，标记为未听', 'Played, mark unplayed')
+                                        : t(
+                                            '未听，标记为已听',
+                                            'Unplayed, mark played',
+                                          ),
+                                    color: played ? c.primary : c.textSecondary,
+                                  )
+                                : null,
+                            title: text(s.title, bold: !played),
+                            subtitle: text(
+                              s.artist.isEmpty ? s.album : s.artist,
+                              size: 12,
+                              color: c.textSecondary,
+                            ),
+                            trailing: icon(
+                              Icons.more_horiz,
+                              () => menu(s),
+                              t('更多', 'More'),
+                            ),
+                            onTap: () =>
+                                Navigator.pop(ctx, (songs: tracks, at: n)),
+                          );
+                        },
                       );
                     },
                   );

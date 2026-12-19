@@ -25,6 +25,43 @@ Bundle source(String version, String code, {Map<String, dynamic>? signature}) =>
     });
 
 void main() {
+  test(
+    'offline website ZIPs pass the application import preview unchanged',
+    () async {
+      final source = await File('market/catalog.js').readAsString();
+      final catalog = object(
+        jsonDecode(
+          source.substring(source.indexOf('{'), source.lastIndexOf('}') + 1),
+        ),
+      );
+      final scratch = await Directory.systemTemp.createTemp(
+        'omni-offline-market-',
+      );
+      addTearDown(() => scratch.delete(recursive: true));
+      var examples = 0;
+      for (final row in (catalog['entries'] as List).map(object)) {
+        if (row['inspection'] != 'local') {
+          expect(row.containsKey('exampleZip'), isFalse);
+          continue;
+        }
+        final zip = await File('${scratch.path}/example-${examples++}.zip')
+            .writeAsBytes(base64Decode(row['exampleZip']));
+        final preview = await Bundle.load(zip.path);
+        expect(preview.id, row['id']);
+        expect(preview.version, row['version']);
+        expect(preview.permissions, row['permissions']);
+        expect(
+          preview.capabilities,
+          unorderedEquals(row['capabilities'] as List),
+        );
+        final entry = preview.manifest['main'] ?? preview.manifest['skin'];
+        expect(preview.files.keys, unorderedEquals(['plugin.json', entry]));
+        expect(preview.signatureVerified, isFalse);
+      }
+      expect(examples, greaterThan(0));
+    },
+  );
+
   test('valid signatures verify and modified code fails', () {
     final random = FortunaRandom()
       ..seed(

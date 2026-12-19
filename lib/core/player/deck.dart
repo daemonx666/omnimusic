@@ -16,8 +16,40 @@ class Deck extends BaseAudioHandler {
   final Store db;
   final Future<Media> Function(Song) resolve;
   final void Function(String) error;
-  Deck(this.db, this.resolve, this.error);
+  Deck(this.db, this.resolve, this.error, {Player? player}) {
+    if (player != null) _player = player;
+  }
   void Function(Song)? onLocalUnavailable;
+
+  /// A natural track boundary, including a crossfade handoff. User commands,
+  /// decoder errors and A/B practice loops never complete a track.
+  void Function(Song)? onTrackCompleted;
+  bool _trackCompleted = false, _decoderFailed = false;
+
+  void _completeTrack({bool finished = false}) {
+    final song = current;
+    if (song == null ||
+        _trackCompleted ||
+        _decoderFailed ||
+        (!_advanced && !finished) ||
+        loop?.key == song.key ||
+        _tentativeHandoff == actionVersion) {
+      return;
+    }
+    _trackCompleted = true;
+    _advanced = true;
+    _remember(completed: true);
+    try {
+      onTrackCompleted?.call(song);
+    } catch (e) {
+      error('Track completion · ${e.runtimeType}');
+    }
+  }
+
+  void _resetCompletion() {
+    _trackCompleted = false;
+    _decoderFailed = false;
+  }
 
   void _unavailable(Song song) {
     error('Local audio unavailable');
@@ -52,10 +84,12 @@ class Deck extends BaseAudioHandler {
   bool _advanced = false;
   Duration _startAt = Duration.zero;
   Timer? _localStart;
+  int? _nativeStartAction;
 
   void _clearProbe() {
     _localStart?.cancel();
     _localStart = null;
+    _nativeStartAction = null;
   }
 
   void _watchLocalStart() {
@@ -79,6 +113,17 @@ class Deck extends BaseAudioHandler {
           !playing ||
           song == null ||
           song.path == null) {
+        return;
+      }
+      // A native queue can reach the next file but stall before its first
+      // frame. Reopen that entry once. select() clears this marker, and a
+      // user action, focus loss or decoder error must never restart playback.
+      if (_nativeStartAction == actionVersion &&
+          !_decoderFailed &&
+          !player.state.completed &&
+          _pending == 0) {
+        error('Local queue stalled · retrying current track');
+        await select(index, automatic: true, continuation: true);
         return;
       }
       // mpv can remain unpaused after a file changes or the decoder rejects
@@ -105,6 +150,10 @@ class Deck extends BaseAudioHandler {
   bool _handoffCrossed = false;
   int get actionVersion => _actions;
   int _pending = 0;
+
+  // A contiguous CUE run has one native entry. Logical track boundaries are
+  // observed on its clock, without seeking or reopening the underlying file.
+  int _cueTail = -1;
   Future<void> _nativeTail = Future<void>.value();
   Future<void> _nativeOp(int epoch, Future<void> Function() work) {
     _pending++;
@@ -253,7 +302,8 @@ class Deck extends BaseAudioHandler {
   double _mix = 1;
   bool _fading = false, _preparing = false;
   Timer? _mixTimer;
-  ({int from, int index, String key, int epoch, double fade})? _ready;
+  ({int from, int index, String key, int epoch, double fade, int cueTail})?
+  _ready;
   Future<void> _preparation = Future<void>.value();
 
   Future<void> setCrossfade(int seconds) async {
@@ -262,12 +312,12 @@ class Deck extends BaseAudioHandler {
     final rebuild = (next == 0) != (crossfadeSeconds == 0);
     crossfadeSeconds = next;
     _ready = null;
-    if (rebuild && loaded && current != null) {
+    if (rebuild && (loaded || opening) && current != null) {
       // The decoder already holds the following tracks, or lacks them.
       await select(
         index,
         at: position.value,
-        autoplay: playing,
+        autoplay: _wantsPlayback,
         continuation: true,
       );
     }
@@ -362,6 +412,99 @@ class Deck extends BaseAudioHandler {
   /// Where the current song starts inside its file.
   Duration get _offset => Duration(milliseconds: current?.cueStart ?? 0);
 
+  int _cueRunEnd(int start) {
+    if (!tracks[start].isPart ||
+        tracks[start].path == null ||
+        stopAfterTrack ||
+        mode == Mode.one ||
+        mode == Mode.shuffle) {
+      return start;
+    }
+    var end = start;
+    while (end + 1 < tracks.length) {
+      final a = tracks[end], b = tracks[end + 1];
+      if (!b.isPart ||
+          a.path != b.path ||
+          a.meta['cue'] != b.meta['cue'] ||
+          a.ms <= 0 ||
+          b.ms <= 0 ||
+          (a.cueEnd ?? a.cueStart + a.ms) != b.cueStart) {
+        break;
+      }
+      end++;
+    }
+    return end;
+  }
+
+  Media _cueMedia(Media first, int start, int tail) {
+    if (tail == start) return first;
+    final end = tracks[tail].cueEnd;
+    return Media(
+      first.uri,
+      extras: first.extras,
+      httpHeaders: first.httpHeaders,
+      start: first.start,
+      end: end == null ? null : Duration(milliseconds: end),
+    );
+  }
+
+  // A listener can append the following part while this file is playing.
+  // media_kit sets "end" on load and clears it on unload. Extend that same
+  // boundary without stopping the decoder. If it already reached EOF the
+  // normal advance path opens the appended entry.
+  Future<void> _extendCueRun(int epoch) async {
+    if (!loaded ||
+        opening ||
+        player.state.completed ||
+        current?.isPart != true) {
+      return;
+    }
+    final tail = _cueRunEnd(index);
+    if (tail <= max(index, _cueTail)) return;
+    final end = tracks[tail].cueEnd;
+    final value = end == null ? 'none' : (end / 1000).toStringAsFixed(3);
+    try {
+      await _native(player, 'end', value);
+      if (_epoch != epoch || player.state.completed || _closed) return;
+      _cueTail = tail;
+      _ready = null;
+    } catch (e) {
+      error('CUE boundary · ${e.runtimeType}');
+    }
+  }
+
+  void _cuePosition(Duration absolute) {
+    if (_cueTail < 0 ||
+        loop?.key == current?.key ||
+        _pending > 0 ||
+        _decoderFailed) {
+      return;
+    }
+    final epoch = _epoch;
+    while (index < _cueTail &&
+        absolute.inMilliseconds >= tracks[index + 1].cueStart) {
+      if (_tentativeHandoff == actionVersion) _handoffCrossed = true;
+      final from = index;
+      _completeTrack(finished: true);
+      if (epoch != _epoch || index != from || _closed) return;
+      position.value = length.value;
+      unawaited(persist());
+      index++;
+      _resetCompletion();
+      _counted = false;
+      _advanced = absolute > _offset;
+      _startAt = Duration.zero;
+      position.value = absolute - _offset;
+      length.value = Duration(milliseconds: current!.ms);
+      _clearProbe();
+      unawaited(_audioLevel());
+      _publish();
+      if (epoch != _epoch || index != from + 1 || _closed) return;
+      _remember();
+      unawaited(persist());
+    }
+  }
+
   static bool _continuous(Song a, Song b) {
     final first = a.meta['track'], second = b.meta['track'];
     return a.album.isNotEmpty &&
@@ -374,7 +517,7 @@ class Deck extends BaseAudioHandler {
   }
 
   int? get _fadeTarget {
-    if (mode == Mode.one || tracks.length < 2) return null;
+    if (mode == Mode.one || tracks.length < 2 || index < _cueTail) return null;
     // The native playlist continues by itself.
     if (index - _base + 1 < player.state.playlist.medias.length) return null;
     if (mode == Mode.shuffle) {
@@ -419,6 +562,7 @@ class Deck extends BaseAudioHandler {
     final from = index, epoch = _epoch, target = _fadeTarget;
     if (target == null) return;
     final song = tracks[target];
+    final cueTail = _cueRunEnd(target);
     bool valid() => !_closed && epoch == _epoch && from == index;
     // Remember a track that cannot fade, or every position update retries it.
     void settle(double fade) {
@@ -429,6 +573,7 @@ class Deck extends BaseAudioHandler {
         key: song.key,
         epoch: epoch,
         fade: fade,
+        cueTail: cueTail > target ? cueTail : -1,
       );
     }
 
@@ -441,7 +586,10 @@ class Deck extends BaseAudioHandler {
     _preparing = true;
     try {
       final first = await resolve(song);
-      final group = [first, ...?await _following(target, valid)];
+      final group = [
+        _cueMedia(first, target, cueTail),
+        ...?await _following(target, valid),
+      ];
       if (!valid()) return;
       final existing = _spare;
       final spare = _spare = existing ?? _create();
@@ -463,10 +611,15 @@ class Deck extends BaseAudioHandler {
   }
 
   void _startFade(
-    ({int from, int index, String key, int epoch, double fade}) ready,
+    ({int from, int index, String key, int epoch, double fade, int cueTail})
+    ready,
     double left,
   ) {
-    final leaving = player, gain = trackGain;
+    final leaving = player, gain = trackGain, epoch = _epoch;
+    final action = actionVersion;
+    _completeTrack();
+    if (epoch != _epoch || action != actionVersion || _closed) return;
+    _resetCompletion();
     final fade = min(ready.fade, left);
     _fading = true;
     _ready = null;
@@ -475,6 +628,7 @@ class Deck extends BaseAudioHandler {
     _player = _spare!;
     _spare = leaving;
     index = _base = ready.index;
+    _cueTail = ready.cueTail;
     _counted = false;
     _advanced = false;
     _startAt = Duration.zero;
@@ -532,12 +686,12 @@ class Deck extends BaseAudioHandler {
     sleepUntil = after == null || endOfTrack ? null : DateTime.now().add(after);
     remaining.value = sleepUntil?.difference(DateTime.now());
     _sleepLevel = 1;
-    if (changedBoundary && loaded && current != null) {
+    if (changedBoundary && (loaded || opening) && current != null) {
       // Rebuild the native playlist so gapless preloading cannot cross this boundary.
       await select(
         index,
         at: position.value,
-        autoplay: playing,
+        autoplay: _wantsPlayback,
         continuation: true,
       );
     }
@@ -594,6 +748,8 @@ class Deck extends BaseAudioHandler {
   late AudioSession session;
   int index = -1, _base = 0, _epoch = 0, _lastSave = 0;
   bool opening = false;
+  bool _openingAutoplay = true;
+  bool get _wantsPlayback => opening ? _openingAutoplay : playing;
   double volume = 85;
   Mode mode = Mode.normal;
   Song? get current =>
@@ -729,11 +885,13 @@ class Deck extends BaseAudioHandler {
       }),
       decoder.stream.error.listen((message) {
         if (idle()) return;
+        _decoderFailed = true;
         error(current?.path == null ? message : 'Local audio decoder error');
       }),
       decoder.stream.position.listen((d) {
         if (idle()) return;
         if (opening || !loaded || _closed) return;
+        _cuePosition(d);
         d -= _offset;
         if (d < Duration.zero) d = Duration.zero;
         position.value = d;
@@ -751,6 +909,7 @@ class Deck extends BaseAudioHandler {
       }),
       decoder.stream.playlist.listen((list) {
         if (idle()) return;
+        if (_cueTail >= 0) return;
         final next = _base + list.index;
         if (!opening &&
             loaded &&
@@ -760,6 +919,12 @@ class Deck extends BaseAudioHandler {
             next >= 0 &&
             next < tracks.length) {
           if (_tentativeHandoff == actionVersion) _handoffCrossed = true;
+          final epoch = _epoch;
+          _completeTrack(finished: true);
+          if (epoch != _epoch || _closed) return;
+          _clearProbe();
+          if (_trackCompleted) _nativeStartAction = actionVersion;
+          _resetCompletion();
           index = next;
           _counted = false;
           _advanced = false;
@@ -776,53 +941,74 @@ class Deck extends BaseAudioHandler {
       decoder.stream.completed.listen((done) {
         if (idle()) return;
         _nativeAdvance?.cancel();
-        if (done && !opening && loaded && !_closed) {
-          if (_tentativeHandoff == actionVersion) {
-            _handoffCrossed = true;
-            return;
-          }
-          final groupSize = player.state.playlist.medias.length;
-          final hasNext =
-              index - _base + 1 < groupSize ||
-              (groupSize > 1 && player.state.playlistMode == PlaylistMode.loop);
-          final part = loop;
-          if (part != null && part.key == current?.key && !stopAfterTrack) {
-            // The end of the loop lies past the last decoded frame.
-            unawaited(
-              select(index, at: part.from, automatic: true, continuation: true),
-            );
-            return;
-          }
-          if (stopAfterTrack || _finishing) {
-            unawaited(_finishSleep());
-          } else if (hasNext) {
-            // libmpv reports an EOF for each entry. Reopening here would stop
-            // its gapless transition. Recover only if that transition stalls.
-            final epoch = _epoch, action = actionVersion;
-            _nativeAdvance = Timer(const Duration(seconds: 2), () {
-              if (!_closed &&
-                  epoch == _epoch &&
-                  action == actionVersion &&
-                  loaded &&
-                  !opening &&
-                  player.state.completed) {
-                unawaited(_advance(automatic: true));
-              }
-            });
-          } else if (mode == Mode.one) {
-            select(index, automatic: true);
-          } else if (index == tracks.length - 1 &&
-              radio != null &&
-              mode == Mode.normal) {
-            unawaited(_moreRadio(automatic: true));
-          } else if (index + 1 < tracks.length || mode != Mode.normal) {
-            unawaited(_advance(automatic: true));
-          } else {
-            unawaited(_pause(automatic: true));
-          }
-        }
+        if (done) _completed();
       }),
     ]);
+  }
+
+  void _completed() {
+    if (opening || !loaded || _closed) return;
+    if (_tentativeHandoff == actionVersion) {
+      _handoffCrossed = true;
+      return;
+    }
+    final groupSize = player.state.playlist.medias.length;
+    final hasNext =
+        index - _base + 1 < groupSize ||
+        (groupSize > 1 && player.state.playlistMode == PlaylistMode.loop);
+    final part = loop;
+    if (part != null && part.key == current?.key && !stopAfterTrack) {
+      // The end of the loop lies past the last decoded frame.
+      unawaited(
+        select(index, at: part.from, automatic: true, continuation: true),
+      );
+      return;
+    }
+    final epoch = _epoch, action = actionVersion;
+    var end = player.state.position;
+    if (_cueTail >= 0 && !_decoderFailed && groupSize == 1) {
+      // time-pos is sampled less often than EOF. Very short trailing parts
+      // may never emit a position, but successful EOF confirms this end.
+      final boundary = tracks[_cueTail].cueEnd;
+      final nativeEnd = boundary == null
+          ? player.state.duration
+          : Duration(milliseconds: boundary);
+      if (nativeEnd > end) end = nativeEnd;
+      _cuePosition(end);
+      if (epoch != _epoch || action != actionVersion || _closed) return;
+      position.value = end - _offset;
+    }
+    _completeTrack(
+      finished: groupSize == 1 && player.state.duration > Duration.zero,
+    );
+    if (epoch != _epoch || action != actionVersion || _closed) return;
+    if (stopAfterTrack || _finishing) {
+      unawaited(_finishSleep());
+    } else if (hasNext) {
+      // libmpv reports an EOF for each entry. Reopening here would stop
+      // its gapless transition. Recover only if that transition stalls.
+      final epoch = _epoch, action = actionVersion;
+      _nativeAdvance = Timer(const Duration(seconds: 2), () {
+        if (!_closed &&
+            epoch == _epoch &&
+            action == actionVersion &&
+            loaded &&
+            !opening &&
+            player.state.completed) {
+          unawaited(_advance(automatic: true));
+        }
+      });
+    } else if (mode == Mode.one) {
+      select(index, automatic: true);
+    } else if (index == tracks.length - 1 &&
+        radio != null &&
+        mode == Mode.normal) {
+      unawaited(_moreRadio(automatic: true));
+    } else if (index + 1 < tracks.length || mode != Mode.normal) {
+      unawaited(_advance(automatic: true));
+    } else {
+      unawaited(_pause(automatic: true));
+    }
   }
 
   // Keep system media IPC bounded even when Play all contains thousands of
@@ -899,13 +1085,13 @@ class Deck extends BaseAudioHandler {
     return operation;
   }
 
-  void _remember() {
+  void _remember({bool completed = false}) {
     final s = current;
     if (s == null ||
         (s.path != null && !_advanced) ||
         _counted ||
         _closed ||
-        !playing ||
+        (!playing && !completed) ||
         _tentativeHandoff == actionVersion) {
       return;
     }
@@ -930,15 +1116,29 @@ class Deck extends BaseAudioHandler {
     duration: Duration(milliseconds: s.ms),
     artUri: s.cover == null ? null : Uri.file(s.cover!),
   );
+  Song? _publishedSong;
+
   void _publish() {
     _watchLocalStart();
     _updateWindow();
-    mediaItem.add(current == null ? null : _item(current!));
+    // A position, volume or play-state change does not require decoding the
+    // cover again. A rescan or tag edit replaces the song instance.
+    final song = current;
+    if (!identical(song, _publishedSong)) {
+      _publishedSong = song;
+      mediaItem.add(song == null ? null : _item(song));
+    }
+    // A queue transition is still playback while the next item loads.
+    // Publishing a transient pause here drops Android's foreground service
+    // and wake lock, which it may refuse to restart behind the lock screen.
+    final active = opening
+        ? _openingAutoplay && playbackState.value.playing
+        : playing;
     playbackState.add(
       PlaybackState(
         controls: [
           MediaControl.skipToPrevious,
-          playing ? MediaControl.pause : MediaControl.play,
+          active ? MediaControl.pause : MediaControl.play,
           MediaControl.skipToNext,
         ],
         systemActions: const {MediaAction.seek},
@@ -948,7 +1148,7 @@ class Deck extends BaseAudioHandler {
             : opening
             ? AudioProcessingState.loading
             : AudioProcessingState.ready,
-        playing: playing,
+        playing: active,
         updatePosition: position.value,
         speed: rate,
         queueIndex: current == null ? null : index - _windowStart,
@@ -1020,16 +1220,22 @@ class Deck extends BaseAudioHandler {
     bool Function()? stillValid,
   }) async {
     if (i < 0 || i >= tracks.length) return;
+    if (loop != null && loop!.key != tracks[i].key) clearLoop();
     if (!automatic) _actions++;
     if (at == Duration.zero && !continuation) at = resumeAt(tracks[i]);
     final epoch = ++_epoch;
-    if (!continuation) _counted = false;
+    if (!continuation) {
+      _counted = false;
+      _resetCompletion();
+    }
     _advanced = false;
     _startAt = at;
+    _openingAutoplay = autoplay;
     opening = true;
     loaded = false;
     index = i;
     _base = i;
+    _cueTail = -1;
     position.value = at;
     length.value = Duration(milliseconds: current!.ms);
     _publish();
@@ -1040,8 +1246,11 @@ class Deck extends BaseAudioHandler {
       });
       if (epoch != _epoch) return;
       if (stillValid?.call() == false) return;
-      final first = await resolve(tracks[i]);
+      var first = await resolve(tracks[i]);
+      final cueTail = _cueRunEnd(i);
       if (epoch != _epoch || stillValid?.call() == false) return;
+      _cueTail = cueTail > i ? cueTail : -1;
+      first = _cueMedia(first, i, cueTail);
       // The decoder need not have loaded the first file when open() returns.
       // Pass the offset into the native load hook instead of racing a seek.
       // A start offset belongs to one playback only. A native loop would
@@ -1123,6 +1332,7 @@ class Deck extends BaseAudioHandler {
       if (epoch == _epoch) {
         opening = false;
         _publish();
+        if (loaded && player.state.completed) _completed();
         await persist();
       }
     }
@@ -1145,7 +1355,7 @@ class Deck extends BaseAudioHandler {
     }
     final checked = readable ?? {};
     var previous = tracks[i];
-    // A part of an album file plays alone. Its offset applies to one load.
+    // CUE runs are represented by one native entry with logical boundaries.
     if (previous.isPart) return group;
     final batch = tracks.skip(i + 1).take(49).toList(growable: false);
     for (final candidate in batch) {
@@ -1308,7 +1518,12 @@ class Deck extends BaseAudioHandler {
         await db.retainSource(song);
       }
     });
-    if (next && loaded && mode != Mode.shuffle && mode != Mode.one) {
+    final appendCue = current?.isPart == true && index == tracks.length - 1;
+    if (next &&
+        !appendCue &&
+        loaded &&
+        mode != Mode.shuffle &&
+        mode != Mode.one) {
       await edit((q) => q.insertAll(index + 1, songs));
     } else {
       tracks.insertAll(next ? index + 1 : tracks.length, songs);
@@ -1316,10 +1531,12 @@ class Deck extends BaseAudioHandler {
       // The decoder only knows about the previous queue. Finish its tail,
       // then let the completion handler reach the new entries before looping.
       if (loaded || opening) {
-        await _nativeOp(_epoch, () async {
+        final epoch = _epoch;
+        await _nativeOp(epoch, () async {
           if (player.state.playlistMode == PlaylistMode.loop) {
             await player.setPlaylistMode(PlaylistMode.none);
           }
+          if (epoch == _epoch) await _extendCueRun(epoch);
         });
       }
       _publishQueue();
@@ -1330,11 +1547,11 @@ class Deck extends BaseAudioHandler {
 
   Future<void> setMode(Mode value) async {
     mode = value;
-    if (loaded) {
+    if (loaded || opening) {
       await select(
         index,
         at: position.value,
-        autoplay: playing,
+        autoplay: _wantsPlayback,
         continuation: true,
       );
     } else {
@@ -1448,6 +1665,7 @@ class Deck extends BaseAudioHandler {
       }
     });
     if (epoch == _epoch && !_closed) {
+      _cuePosition(player.state.position);
       _publish();
       await persist();
     }
@@ -1456,6 +1674,14 @@ class Deck extends BaseAudioHandler {
   @override
   Future<void> seek(Duration position) async {
     _actions++;
+    if (current?.isPart == true) {
+      position = Duration(
+        milliseconds: position.inMilliseconds.clamp(
+          0,
+          length.value.inMilliseconds,
+        ),
+      );
+    }
     if (opening) {
       await select(index, at: position, continuation: true);
       return;
@@ -1527,6 +1753,7 @@ class Deck extends BaseAudioHandler {
     await persist();
     _publish();
     await super.stop();
+    _publishedSong = null;
   }
 
   Future<void> close() async {

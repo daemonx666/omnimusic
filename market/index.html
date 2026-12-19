@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#163c32">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; object-src 'none'; form-action 'none'">
+  <meta name="description" content="OmniMusic 插件目录。发现音源、歌词与皮肤，在安装前查看来源、权限和兼容性。">
+  <title>插件市场 · OmniMusic</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23163c32'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23d8ed86'/%3E%3Ccircle cx='16' cy='16' r='2' fill='%23163c32'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+  <script src="catalog.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#catalog">跳到插件目录</a>
+  <header class="masthead"><a class="brand" href="./index.html" aria-label="OmniMusic 插件市场首页"><span class="brand-icon" aria-hidden="true">◉</span> OmniMusic<span class="brand-section">插件市场</span></a><a href="https://github.com/daemonx666/omnimusic" target="_blank" rel="noopener noreferrer">项目仓库 <span aria-hidden="true">↗</span></a></header>
+  <main>
+    <section class="hero" aria-labelledby="hero-title">
+      <div><p class="eyebrow">MAKE ROOM FOR MORE MUSIC</p><h1 id="hero-title">让音乐，<br>多一种可能<span class="accent">。</span></h1><p class="hero-copy">发现音源、遇见歌词、换个心情。<br>为你的 OmniMusic，找到合拍的扩展。</p><a class="browse-link" href="#catalog">探索插件 <span aria-hidden="true">↓</span></a></div>
+      <div class="record-scene" aria-hidden="true"><div class="record"><div class="record-label"><span>OMNI<br>SESSIONS</span><i></i><small>SIDE A · PLAY YOUR WAY</small></div></div><div class="record-caption"><span>YOUR PLAYER. YOUR COLLECTION.</span><span>33⅓ RPM</span></div></div>
+    </section>
+    <section class="directory" id="catalog" aria-labelledby="catalog-title">
+      <div class="section-heading"><div><p class="eyebrow">THE COLLECTION</p><h2 id="catalog-title">发现你的下一款插件</h2></div><p id="catalog-meta" class="muted">正在读取本地目录…</p></div>
+      <div class="toolbar"><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索名称、作者、功能…" aria-label="搜索插件" autocomplete="off"></label><label class="select-wrap">平台<select id="platform"><option value="all">所有平台</option><option value="android">Android</option><option value="darwin">macOS</option><option value="windows">Windows</option><option value="ios">iOS</option></select></label><label class="select-wrap">兼容状态<select id="compatibility"><option value="all">全部状态</option><option value="review">可静态评估</option><option value="unknown">等待应用检查</option></select></label></div>
+      <div class="category-row" role="group" aria-label="按插件类型筛选"><button type="button" data-category="all" aria-pressed="true">全部</button><button type="button" data-category="source" aria-pressed="false">音源</button><button type="button" data-category="lyrics" aria-pressed="false">歌词</button><button type="button" data-category="skin" aria-pressed="false">皮肤</button><button type="button" data-category="download" aria-pressed="false">下载</button></div>
+      <p id="results-status" class="results-status" role="status" aria-live="polite"></p>
+      <div id="plugin-grid" class="plugin-grid"></div>
+      <div id="empty" class="empty" hidden><span aria-hidden="true">◌</span><h3>还没有合拍的结果</h3><p>试试其他关键词，或放宽筛选条件。</p><button id="reset" type="button" class="button secondary">清除筛选</button></div>
+      <div id="load-error" class="empty" hidden><h3>目录未能读取</h3><p>请确认 catalog.js 与此页面位于同一目录，再刷新页面。</p></div>
+      <noscript><p class="empty">请启用 JavaScript 以搜索本地目录；插件代码不会在此站点执行。也可前往项目仓库的 examples/plugins 查看示例。</p></noscript>
+    </section>
+    <aside class="publish"><div><p class="eyebrow">BUILT FOR YOUR IDEAS</p><h2>把你的灵感，变成下一款插件。</h2><p>从一个示例开始。发布清单、声明权限，让用户决定如何扩展自己的播放器。</p></div><a class="button secondary" href="https://github.com/daemonx666/omnimusic/blob/master/docs/plugins.md" target="_blank" rel="noopener noreferrer">阅读开发指南 ↗</a></aside>
+  </main>
+  <footer><a class="brand" href="./index.html">◉ OmniMusic</a><p>目录可离线浏览 · 安装需要 OmniMusic</p><p>收录不代表安全背书；安装前请在应用中核对来源与权限。</p></footer>
+  <dialog id="detail" aria-labelledby="detail-title"><div class="dialog-top"><span class="eyebrow">PLUGIN DETAILS</span><button class="close" id="close-detail" type="button" aria-label="关闭插件详情">×</button></div><div id="detail-body"></div><div id="toast" role="status" aria-live="polite" class="toast" hidden></div></dialog>
+</body>
+</html>

@@ -66,24 +66,37 @@ extension Listening on Workspace {
     });
   }
 
-  Future<void> setEqualizer(Equalizer value, {bool save = true}) async {
-    await deck.setEqualizer(value);
-    if (!save) return;
+  // The decoder applies several properties per change. A device event and
+  // the last adjustment of a slider must not interleave these operations.
+  Future<void> _applyCurve(Future<void> Function() action) {
+    final work = _equalizerTail.then((_) async {
+      if (!_disposed) await action();
+    });
+    _equalizerTail = work.catchError((Object _) {});
+    return work;
+  }
+
+  Future<void> setEqualizer(Equalizer value, {bool save = true}) {
     final device = equalizerDevice;
-    if (device != null) {
-      // Named curves stay shared. Each device keeps its own choice.
-      await set('equalizers', {
-        ...?(settings['equalizers'] as Map?)?.cast<String, Object?>(),
-        device: {'on': value.on, 'gains': value.gains},
-      });
-    }
-    await set('equalizer', value.data);
+    return _applyCurve(() async {
+      await deck.setEqualizer(value);
+      if (!save) return;
+      if (device != null) {
+        // Named curves stay shared. Each device keeps its own choice.
+        await set('equalizers', {
+          ...?(settings['equalizers'] as Map?)?.cast<String, Object?>(),
+          device: {'on': value.on, 'gains': value.gains},
+        });
+      }
+      await set('equalizer', value.data);
+    });
   }
 
   /// The device the equalizer is kept for, when it is kept per device.
   String? get equalizerDevice {
     final route = output;
     if (route == null || settings['equalizerByDevice'] != true) return null;
+    if (_outputKey != null) return _outputKey;
     final name = route.name.length > 80
         ? route.name.substring(0, 80)
         : route.name;
@@ -98,21 +111,39 @@ extension Listening on Workspace {
 
   /// Applies the curve kept for a new output, such as plugged in headphones.
   Future<void> routeChanged(Object? raw) async {
-    if (raw is! Map || _disposed) return;
+    if (_disposed) return;
+    if (raw == null) {
+      _outputRevision++;
+      _outputKey = null;
+      output = null;
+      changed();
+      return;
+    }
+    if (raw is! Map) return;
     final kind = raw['kind'], name = raw['name'];
-    if (kind is! String || name is! String) return;
+    if (kind is! String || kind.isEmpty || name is! String) return;
     final before = equalizerDevice;
+    final id = raw['id'];
+    final key = id is String && id.isNotEmpty
+        ? 'endpoint:${sha256.convert(utf8.encode(id))}'
+        : null;
+    if (output == (kind: kind, name: name) && key == _outputKey) return;
+    _outputRevision++;
+    _outputKey = key;
     output = (kind: kind, name: name);
     changed();
     final device = equalizerDevice;
     if (device == null || device == before) return;
-    final kept = (settings['equalizers'] as Map?)?[device];
-    if (kept is! Map) return;
-    final curve = Equalizer.parse(kept);
-    await deck.setEqualizer(
-      deck.equalizer.copyWith(on: curve.on, gains: curve.gains),
-    );
-    changed();
+    await _applyCurve(() async {
+      if (device != equalizerDevice) return;
+      final kept = (settings['equalizers'] as Map?)?[device];
+      if (kept is! Map) return;
+      final curve = Equalizer.parse(kept);
+      await deck.setEqualizer(
+        deck.equalizer.copyWith(on: curve.on, gains: curve.gains),
+      );
+      changed();
+    });
   }
 
   Future<void> displayOption(String option, bool enabled) async {

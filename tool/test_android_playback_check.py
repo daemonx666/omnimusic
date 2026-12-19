@@ -17,6 +17,32 @@ LAST = "sample,2.7,2.55,Awake,false,true,true,PLAYING,1,117188,240012,\n"
 
 
 class PlaybackCheck(unittest.TestCase):
+    device_sample = "\n--omni--\n".join([
+        "441.78 628.11", "mWakefulness=Asleep\nshowing=true", "1234",
+        f"package={probe.PACKAGE}\nstate=PlaybackState {{state=PLAYING(3), updated=440023, "
+        "active item id=2}\nmetadata: private track\npackage=another.player",
+        f"** MEMINFO in pid 1234 [{probe.PACKAGE}] **\n"
+        "App Summary\n TOTAL PSS: 117188    TOTAL RSS: 240012  TOTAL SWAP (KB): 0",
+    ])
+
+    def test_device_summary_uses_local_accounting_for_the_same_process(self):
+        with mock.patch.object(probe.subprocess, "run") as run:
+            run.return_value.stdout = self.device_sample.replace("\n", "\r\n")
+            sample = probe.read_device("emulator-1234")
+        command = run.call_args.args[0]
+        self.assertEqual(command[:4], ["adb", "-s", "emulator-1234", "shell"])
+        self.assertIn("meminfo --local -s " + probe.PACKAGE, command[4])
+        self.assertEqual((sample["pid"], sample["item"]), (1234, 2))
+        self.assertEqual((sample["pss_kib"], sample["rss_kib"]), (117188, 240012))
+        self.assertNotIn("private track", str(sample))
+
+    def test_invalid_live_memory_is_never_a_passing_sample(self):
+        for old, new in [("pid 1234", "pid 5678"), ("TOTAL PSS:", "unavailable"),
+                         ("117188", "0"), ("240012", "0"),
+                         ("[" + probe.PACKAGE + "]", "[another.player]")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                probe.parse_sample(self.device_sample.replace(old, new))
+
     def setUp(self):
         self.args = argparse.Namespace(run="sample", seconds=2, min_changes=1,
                                        max_pss_mb=120, require_lock=False,

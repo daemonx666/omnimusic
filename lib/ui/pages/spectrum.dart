@@ -97,6 +97,7 @@ class _SpectrumBarsState extends State<_SpectrumBars>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _active = state == AppLifecycleState.resumed;
+    if (_active) _prepare();
     _sync();
   }
 
@@ -120,10 +121,16 @@ class _SpectrumBarsState extends State<_SpectrumBars>
   }
 
   void _prepare() {
-    if (_reduced) return;
+    if (_reduced || !_visible || !_active) return;
     // Changing a listenable during build is not allowed.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) a.spectrum.show(widget.song);
+      if (mounted &&
+          _visible &&
+          _active &&
+          !_reduced &&
+          a.deck.current?.key == widget.song.key) {
+        a.spectrum.show(widget.song);
+      }
     });
   }
 

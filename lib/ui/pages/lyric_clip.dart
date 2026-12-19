@@ -274,6 +274,9 @@ class _LyricClipState extends State<_LyricClip> {
   int elapsed = resting;
   bool previewing = false, exporting = false, cancelled = false;
   double progress = 0;
+  bool fetching = false, finalizing = false;
+  ClipEncoder? _encoder;
+  Directory? _outputDirectory;
   File? video;
 
   /// The last line that still fits in one clip.
@@ -343,7 +346,9 @@ class _LyricClipState extends State<_LyricClip> {
   @override
   void dispose() {
     cancelled = true;
-    _stopPreview();
+    unawaited(_encoder?.cancel());
+    _stopPreview(rebuild: false);
+    unawaited(_cleanup(_outputDirectory));
     _scene?.dispose();
     super.dispose();
   }
@@ -352,15 +357,43 @@ class _LyricClipState extends State<_LyricClip> {
   Future<void> _preview() async {
     final r = range;
     if (r == null || s.d.current?.key != widget.song.key) return;
+    final generation = ++_previewGeneration;
     setState(() => previewing = true);
-    await s.d.seek(Duration(milliseconds: r.start));
-    if (!s.d.playing) await s.d.play();
+    try {
+      await s.d.seek(Duration(milliseconds: r.start));
+      if (!mounted ||
+          !previewing ||
+          generation != _previewGeneration ||
+          s.d.current?.key != widget.song.key) {
+        if (generation == _previewGeneration) _stopPreview();
+        return;
+      }
+      if (!s.d.playing) await s.d.play();
+      if (!mounted ||
+          !previewing ||
+          generation != _previewGeneration ||
+          s.d.current?.key != widget.song.key) {
+        if (s.d.current?.key == widget.song.key) await s.d.pause();
+        if (generation == _previewGeneration) _stopPreview();
+        return;
+      }
+    } catch (e) {
+      if (generation == _previewGeneration) _stopPreview();
+      if (mounted) {
+        s.toast(s.t('试听失败，请检查歌曲是否可播放', 'Preview unavailable. Check playback.'));
+      }
+      s.a.log('Clip preview · ${scrub(e)}');
+      return;
+    }
     void tick() {
       if (!mounted || !previewing) return;
+      if (s.d.current?.key != widget.song.key) {
+        _stopPreview();
+        return;
+      }
       final at = s.d.position.value.inMilliseconds - r.start;
       if (at >= r.length) {
         _stopPreview();
-        unawaited(s.d.pause());
         setState(() => elapsed = resting);
         return;
       }
@@ -369,40 +402,83 @@ class _LyricClipState extends State<_LyricClip> {
 
     s.d.position.addListener(tick);
     _removeTick = () => s.d.position.removeListener(tick);
+    tick();
   }
 
+  int _previewGeneration = 0;
   VoidCallback? _removeTick;
-  void _stopPreview() {
+  void _stopPreview({bool rebuild = true}) {
+    _previewGeneration++;
     _removeTick?.call();
     _removeTick = null;
-    if (previewing && mounted) setState(() => previewing = false);
+    if (previewing && s.d.current?.key == widget.song.key) {
+      unawaited(
+        s.d.pause().catchError((Object e) {
+          s.a.log('Clip preview pause · ${scrub(e)}');
+        }),
+      );
+    }
+    if (rebuild && previewing && mounted) setState(() => previewing = false);
     previewing = false;
   }
 
   Future<void> _export() async {
-    final scene = _scene, r = range, path = widget.song.path;
-    if (scene == null || r == null || path == null) return;
-    final wasPlaying = previewing;
+    final scene = _scene, r = range;
+    if (scene == null || r == null || exporting) return;
     _stopPreview();
-    if (wasPlaying) await s.d.pause();
     setState(() {
       exporting = true;
       cancelled = false;
       progress = 0;
+      fetching = widget.song.path == null;
+      finalizing = false;
     });
     ui.Image? backdrop;
-    var open = false;
+    Directory? audioFolder, outputFolder;
+    var complete = false;
+    final permitted = s.a.downloads.clipPermission(widget.song);
+    final encoder = _encoder = ClipEncoder(useNative: s.a.nativeLyricClips);
+    void checkActive() {
+      if (cancelled || !mounted) throw const _ClipCancelled();
+      if (!permitted()) {
+        throw const FormatException('Clip download not authorized');
+      }
+    }
+
     try {
-      // Only the latest clip is kept.
-      final folder = Directory(
-        p.join((await getTemporaryDirectory()).path, 'lyric-clip'),
-      );
-      if (await folder.exists()) await folder.delete(recursive: true);
-      await folder.create(recursive: true);
+      await _cleanup(_outputDirectory);
+      _outputDirectory = null;
+      final root = await getTemporaryDirectory();
+      checkActive();
+      var path = widget.song.path;
+      if (path == null) {
+        audioFolder = await root.createTemp('lyric-clip-audio-');
+        checkActive();
+        path = (await s.a.downloads.clipAudio(
+          widget.song,
+          audioFolder,
+          cancelled: () => cancelled || !mounted,
+          onProgress: (received, total) {
+            if (mounted && total != null && total > 0) {
+              final value = (received / total).clamp(0.0, 1.0);
+              if (value - progress >= .01) setState(() => progress = value);
+            }
+          },
+        )).path;
+        if (mounted) {
+          setState(() {
+            fetching = false;
+            progress = 0;
+          });
+        }
+      }
+      checkActive();
+      outputFolder = await root.createTemp('lyric-clip-');
       final out = File(
-        p.join(folder.path, cleanName('${widget.song.title}.mp4')),
+        p.join(outputFolder.path, cleanName('${widget.song.title}.mp4')),
       );
       await WidgetsBinding.instance.endOfFrame;
+      checkActive();
       final boundary =
           _backdrop.currentContext!.findRenderObject()!
               as RenderRepaintBoundary;
@@ -411,17 +487,18 @@ class _LyricClipState extends State<_LyricClip> {
       backdrop = await boundary.toImage(
         pixelRatio: width / boundary.size.width,
       );
-      await platform.invokeMethod('clipStart', {
-        'path': path,
-        'out': out.path,
-        'width': width,
-        'height': height,
-        'fps': fps,
+      checkActive();
+      final fileRange = r.inFile(widget.song.cueStart);
+      await encoder.start(
+        path: path,
+        out: out.path,
+        width: width,
+        height: height,
+        fps: fps,
         // A part of an album file starts later in that file.
-        'start': r.start + widget.song.cueStart,
-        'end': r.end + widget.song.cueStart,
-      });
-      open = true;
+        start: fileRange.start,
+        end: fileRange.end,
+      );
       final frames = (r.length * fps / 1000).ceil();
       final source = Rect.fromLTWH(
         0,
@@ -431,15 +508,19 @@ class _LyricClipState extends State<_LyricClip> {
       );
       final target = Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble());
       for (int i = 0; i < frames; i++) {
-        if (cancelled) throw const _ClipCancelled();
+        checkActive();
         final recorder = ui.PictureRecorder();
         final canvas = Canvas(recorder)
           ..drawImageRect(backdrop, source, target, Paint())
           ..scale(scale.toDouble());
         scene.paint(canvas, i * 1000 ~/ fps);
         final picture = recorder.endRecording();
-        final image = await picture.toImage(width, height);
-        picture.dispose();
+        final ui.Image image;
+        try {
+          image = await picture.toImage(width, height);
+        } finally {
+          picture.dispose();
+        }
         final ByteData? pixels;
         try {
           pixels = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
@@ -447,47 +528,142 @@ class _LyricClipState extends State<_LyricClip> {
           image.dispose();
         }
         if (pixels == null) throw StateError('Frame unavailable');
-        await platform.invokeMethod('clipFrame', pixels.buffer.asUint8List());
+        checkActive();
+        await encoder.frame(
+          pixels.buffer.asUint8List(pixels.offsetInBytes, pixels.lengthInBytes),
+        );
         if (mounted) setState(() => progress = (i + 1) / frames);
       }
-      await platform.invokeMethod<String>('clipFinish');
-      open = false;
-      if (mounted) setState(() => video = out);
+      checkActive();
+      setState(() => finalizing = true);
+      await encoder.finish();
+      final result = await out.stat();
+      checkActive();
+      if (result.type != FileSystemEntityType.file || result.size <= 0) {
+        throw const ClipEncoderException('empty_output');
+      }
+      complete = true;
+      _outputDirectory = outputFolder;
+      setState(() => video = out);
     } on _ClipCancelled {
       // Nothing to report.
+    } on ClipEncoderException catch (e) {
+      if (mounted && !cancelled && e.code != 'cancelled') {
+        if (e.code == 'ffmpeg_missing') {
+          await _ffmpegHelp();
+        } else if (e.code == 'encoding_failed') {
+          s.toast(
+            s.t(
+              '短片编码失败，请确认 FFmpeg 支持 H.264 和 AAC',
+              'Encoding failed. FFmpeg needs H.264 and AAC support.',
+            ),
+          );
+        } else {
+          s.toast(s.t('短片生成失败', 'Could not make the clip.'));
+        }
+      }
+      s.a.log('Clip · ${e.code}');
+    } on FormatException catch (e) {
+      if (mounted && !cancelled) {
+        s.toast(
+          e.message == 'Clip audio too large'
+              ? s.t(
+                  '歌曲音频超过 256 MiB，无法制作短片',
+                  'Audio exceeds the 256 MiB clip limit.',
+                )
+              : s.t(
+                  '仅支持已授权下载的点播歌曲，不支持直播或 HLS',
+                  'Use on-demand audio authorized for download. Live streams and HLS are unsupported.',
+                ),
+        );
+      }
+      s.a.log('Clip · ${scrub(e)}');
     } on PlatformException catch (e) {
-      if (mounted) {
+      if (mounted && !cancelled) {
         s.toast(
           e.message == 'No audio track' || e.message == 'Audio format'
               ? s.t('这首歌的音频格式无法做成短片', 'This audio format cannot be used.')
               : s.t('短片生成失败', 'Could not make the clip.'),
         );
       }
-      s.a.log('Clip · ${e.message}');
+      s.a.log('Clip · ${scrub(e)}');
     } catch (e) {
-      if (mounted) s.toast(s.t('短片生成失败', 'Could not make the clip.'));
+      if (mounted && !cancelled) {
+        s.toast(
+          s.t(
+            '短片生成失败，请检查音频与可用空间',
+            'Could not make the clip. Check audio and free space.',
+          ),
+        );
+      }
       s.a.log('Clip · ${scrub(e)}');
     } finally {
       backdrop?.dispose();
-      if (open) {
-        try {
-          await platform.invokeMethod('clipCancel');
-        } catch (_) {}
+      await encoder.cancel();
+      _encoder = null;
+      for (final folder in [audioFolder, if (!complete) outputFolder]) {
+        await _cleanup(folder);
       }
-      if (mounted) setState(() => exporting = false);
+      if (mounted) {
+        setState(() {
+          exporting = false;
+          fetching = false;
+          finalizing = false;
+        });
+      }
     }
   }
+
+  Future<void> _cleanup(Directory? folder) async {
+    if (folder == null) return;
+    try {
+      if (await folder.exists()) await folder.delete(recursive: true);
+    } catch (e) {
+      s.a.log('Clip cleanup · ${scrub(e)}');
+    }
+  }
+
+  Future<void> _ffmpegHelp() => showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(s.t('需要安装 FFmpeg', 'FFmpeg required')),
+      content: SelectableText(
+        Platform.isMacOS
+            ? s.t(
+                '请使用 Homebrew 安装：\nbrew install ffmpeg\n安装后重新生成短片。',
+                'Install with Homebrew:\nbrew install ffmpeg\nThen generate the clip again.',
+              )
+            : s.t(
+                '请从 ffmpeg.org/download.html 安装 FFmpeg，将 ffmpeg.exe 所在目录加入 PATH，重启应用后重试。',
+                'Install FFmpeg from ffmpeg.org/download.html, add its bin directory to PATH, then restart the app.',
+              ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(s.t('知道了', 'OK')),
+        ),
+      ],
+    ),
+  );
 
   Future<void> _save() => s.guard(() async {
     final file = video;
     if (file == null) return;
     final path = await FilePicker.platform.saveFile(
       fileName: p.basename(file.path),
-      bytes: await file.readAsBytes(),
+      bytes: Platform.isAndroid || Platform.isIOS
+          ? await file.readAsBytes()
+          : null,
       type: FileType.custom,
       allowedExtensions: ['mp4'],
     );
-    if (path != null) s.toast(s.t('已保存短片', 'Clip saved'));
+    if (path != null) {
+      if (!Platform.isAndroid && !Platform.isIOS && path != file.path) {
+        await file.copy(path);
+      }
+      s.toast(s.t('已保存短片', 'Clip saved'));
+    }
   });
 
   Future<void> _share() => s.guard(() async {
@@ -632,13 +808,19 @@ class _LyricClipState extends State<_LyricClip> {
           ),
         if (exporting) ...[
           const SizedBox(height: 8),
-          LinearProgressIndicator(value: progress),
+          LinearProgressIndicator(
+            value: fetching && progress == 0 || finalizing ? null : progress,
+          ),
           const SizedBox(height: 4),
           Text(
-            t(
-              '正在生成 ${(progress * 100).round()}%',
-              'Making ${(progress * 100).round()}%',
-            ),
+            fetching
+                ? t('正在准备音频，可随时取消', 'Preparing audio. You can cancel.')
+                : finalizing
+                ? t('正在完成编码', 'Finishing encoding')
+                : t(
+                    '正在生成 ${(progress * 100).round()}%',
+                    'Making ${(progress * 100).round()}%',
+                  ),
             textAlign: TextAlign.center,
           ),
         ],
@@ -654,10 +836,7 @@ class _LyricClipState extends State<_LyricClip> {
                           s.d.current?.key != widget.song.key
                       ? null
                       : previewing
-                      ? () async {
-                          _stopPreview();
-                          await s.d.pause();
-                        }
+                      ? _stopPreview
                       : _preview,
                   icon: Icon(previewing ? Icons.stop : Icons.play_arrow),
                   label: Text(
@@ -669,7 +848,12 @@ class _LyricClipState extends State<_LyricClip> {
               Expanded(
                 child: exporting
                     ? OutlinedButton(
-                        onPressed: () => setState(() => cancelled = true),
+                        onPressed: cancelled
+                            ? null
+                            : () {
+                                setState(() => cancelled = true);
+                                unawaited(_encoder?.cancel());
+                              },
                         child: Text(t('取消', 'Cancel')),
                       )
                     : FilledButton.icon(

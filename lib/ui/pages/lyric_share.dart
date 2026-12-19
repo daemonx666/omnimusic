@@ -313,7 +313,8 @@ class _LyricShareState extends State<_LyricShare> {
       appBar: AppBar(
         title: Text(t('歌词分享图', 'Share lyrics')),
         actions: [
-          if (s.a.lyricClips && widget.song.path != null)
+          if (s.a.lyricClips &&
+              (widget.song.path != null || s.a.downloads.canClip(widget.song)))
             TextButton.icon(
               onPressed: () => Navigator.pushReplacement<void, void>(
                 context,

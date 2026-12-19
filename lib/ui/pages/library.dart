@@ -658,6 +658,7 @@ extension _Library on _Shell {
             : null;
         if (!mounted) return;
         final batch = all.length > 1;
+        final played = a.personal.played(s);
         final downloads = all.where(a.downloads.downloadable).length;
         final transferable = all.where((track) => track.path != null).length;
         final editable = all.where(canEditTags).length;
@@ -670,6 +671,10 @@ extension _Library on _Shell {
           'next': t('下一首播放', 'Play next'),
           'queue': t('加入队列', 'Add to queue'),
           if (!shared) 'like': t('切换喜欢', 'Toggle like'),
+          if (!batch && a.personal.isEpisode(s))
+            'played': played
+                ? t('标记为未听', 'Mark unplayed')
+                : t('标记为已听', 'Mark played'),
           if (!shared) 'list': t('加入歌单', 'Add to playlist'),
           if (list != null && item != null)
             'rematch': t('切换音源或重新匹配', 'Switch source or rematch'),
@@ -696,6 +701,8 @@ extension _Library on _Shell {
             if (track != null) await d.replace([track]);
           case 'listening':
             await playbackOptions(s);
+          case 'played':
+            await a.personal.markPlayed(s, !played);
           case 'tags':
             await editTags(all.where(canEditTags).toList());
           case 'rematch':
@@ -919,6 +926,13 @@ extension _Library on _Shell {
                   ),
                 ),
               ],
+              if (a.personal.played(song))
+                Icon(
+                  Icons.check_circle_outline,
+                  size: 18,
+                  color: c.primary,
+                  semanticLabel: t('已听', 'Played'),
+                ),
               heart(song),
               icon(
                 Icons.more_horiz,
@@ -951,20 +965,47 @@ extension _Library on _Shell {
     itemCount: list.length,
     itemBuilder: (_, i) => row(list, i),
   );
+
+  // An output change or a playback notification should not parse thousands
+  // of tag maps again. Keep references to matching songs, not their tags.
+  List<Song> _librarySongs(SmartRule? filter) {
+    if (filter == null && sort == 0) return a.local;
+    final revision = (
+      a.libraryVersion,
+      filter,
+      sort,
+      filter?.liked == true ? Object.hashAll(a.journal.likes) : 0,
+      (filter?.minPlays ?? 0) > 0 ? d.playRevision : 0,
+      (filter?.days ?? 0) > 0 ? now() ~/ Duration.millisecondsPerMinute : 0,
+    );
+    if (filterRevision == revision) return filteredSongs;
+    final result =
+        filter?.select(
+          a.local,
+          a.journal.likes,
+          d.counts,
+          rankByPlays: false,
+        ) ??
+        List<Song>.of(a.local);
+    if (sort == 1) result.sort((a, b) => a.title.compareTo(b.title));
+    if (sort == 2) result.sort((a, b) => a.ms.compareTo(b.ms));
+    filterRevision = revision;
+    return filteredSongs = result;
+  }
+
   Widget library() {
     final pl = mix;
+    final filter = page == 2 ? libraryFilter : null;
     final items = pl?.entries.keys.toList() ?? [];
     final list = switch (page) {
       3 => byKeys(a.journal.likes.toList().reversed),
       4 => byKeys(d.recent),
       10 => byKeys(pl?.entries.values ?? []),
       11 => detail,
-      _ => sort == 0 ? a.local : List<Song>.of(a.local),
+      _ => _librarySongs(filter),
     };
     final groups = <String, List<Song>>{};
     if (page == 2) {
-      if (sort == 1) list.sort((a, b) => a.title.compareTo(b.title));
-      if (sort == 2) list.sort((a, b) => a.ms.compareTo(b.ms));
       if (group != 0) {
         for (final s in list) {
           final title = switch (group) {
@@ -980,7 +1021,7 @@ extension _Library on _Shell {
         ? const <Song>[]
         : list.where((s) => chosen.contains(s.key)).toList();
     final active = selection.isEmpty ? list : selection;
-    final duration = page == 2 && selection.isEmpty
+    final duration = page == 2 && selection.isEmpty && filter == null
         ? a.librarySummary.duration
         : active.fold<int>(0, (v, s) => v + s.ms);
     final hasArt = page >= 10 && list.isNotEmpty;
@@ -1082,6 +1123,12 @@ extension _Library on _Shell {
                         Icons.refresh,
                         a.scanning ? null : a.scan,
                         t('重新扫描', 'Rescan'),
+                      ),
+                      icon(
+                        Icons.filter_list,
+                        () => editRule(filtering: true),
+                        t('筛选曲库', 'Filter library'),
+                        color: filter == null ? null : c.primary,
                       ),
                       icon(Icons.sort, () async {
                         sort =
@@ -1190,8 +1237,57 @@ extension _Library on _Shell {
                       ),
                   ],
                 ),
+              if (filter != null)
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextButton.icon(
+                        onPressed: () => editRule(filtering: true),
+                        icon: const Icon(Icons.tune, size: 18),
+                        label: text(
+                          [
+                            if (filter.genre.isNotEmpty) filter.genre,
+                            if (filter.artist.isNotEmpty) filter.artist,
+                            if (filter.yearFrom != 0 || filter.yearTo != 0)
+                              '${filter.yearFrom == 0 ? '' : filter.yearFrom}–${filter.yearTo == 0 ? '' : filter.yearTo}',
+                            if (filter.folder.isNotEmpty)
+                              p.posix.basename(filter.folder),
+                            if (filter.liked) t('仅喜欢的歌', 'Liked only'),
+                            if (filter.days > 0)
+                              t(
+                                '近 ${filter.days} 天',
+                                'Last ${filter.days} days',
+                              ),
+                            if (filter.minPlays > 0)
+                              t(
+                                '至少 ${filter.minPlays} 次',
+                                '${filter.minPlays}+ plays',
+                              ),
+                          ].join(' · '),
+                        ),
+                      ),
+                    ),
+                    icon(
+                      Icons.playlist_add,
+                      () => editRule(seed: filter),
+                      t('保存为智能歌单', 'Save as smart playlist'),
+                    ),
+                    icon(
+                      Icons.close,
+                      () => setLibraryFilter(null),
+                      t('清除筛选', 'Clear filters'),
+                    ),
+                  ],
+                ),
               if (page == 2 && list.isEmpty)
-                a.scanning ? readingLibrary() : empty(),
+                a.scanning
+                    ? readingLibrary()
+                    : filter == null
+                    ? empty()
+                    : Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Text(t('没有符合条件的歌曲', 'No matching tracks')),
+                      ),
               if (list.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 12),

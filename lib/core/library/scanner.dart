@@ -15,13 +15,14 @@ import '../db/store.dart';
 import 'initials.dart';
 import 'metadata_bounds.dart';
 import 'migration.dart';
+import 'sylt.dart';
 import 'vorbis_tags.dart';
 
 export 'initials.dart' show initials;
 
 /// Raise this when scans start to read more fields. Files from an older
 /// revision are read again once.
-const metadataRevision = 'm2';
+const metadataRevision = 'm3';
 
 const audioExtensions = {
   '.mp3',
@@ -231,7 +232,8 @@ ScanResult _scan(
           if (!File(cover).existsSync()) File(cover).writeAsBytesSync(bytes);
         }
       }
-      String? lyrics = tag?.lyrics;
+      String? lyrics = ext == '.mp3' ? readSyncedLyrics(file) : null;
+      lyrics ??= tag?.lyrics;
       if ((lyrics ?? '').trim().isEmpty &&
           companion.type == FileSystemEntityType.file &&
           companion.size < 2097152) {

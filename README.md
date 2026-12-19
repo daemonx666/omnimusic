@@ -2,9 +2,9 @@
 
 OmniMusic 是一款以本地曲库为主的开源音乐播放器。无需注册，可离线播放，也能按需连接个人音乐服务器、安装第三方插件或在局域网内共享歌曲。Flutter 工程覆盖 macOS、Android、Windows 和 iOS，各端验收状态见[平台记录](docs/platforms.md)。
 
-当前为开发版，尚未正式发布。首版、路线图第二和第三批以及五项优先功能已经接入。首次推送前的主机扩展回归通过 164 项，零跳过。Windows 路径修复后，本机默认回归通过 128 项，另有 6 项需要额外环境。两台 Android 模拟器通过独立虚拟 Wi-Fi 验证了配对、离线歌单合并、双向接力和共享撤权。
+当前为开发版，尚未正式发布。本轮新增 CUE 连续播放、SYLT 逐词歌词、组合筛选和播客已听标记，扩展了歌词短片、桌面输出预设和迷你播放器，并提供可离线使用的[插件市场](market/index.html)。[本轮验证](docs/verification.md#本轮功能验证)和[下一轮计划](docs/roadmap.md#下一轮开发顺序)分别列出已核验的范围与后续安排。
 
-Android 已构建 ARM64 和三架构通用版的 Debug、Profile 与未签名 Release。两种 Profile 均在 ARM64 模拟器上启动。5000 首混合曲库冷重开后，亮屏播放的 59 次采样均低于 120 MB，从唱片页锁屏 1809.72 秒，66 次换曲未发现停播。锁屏 PSS 中位 124.06 MB、峰值 125.86 MB，超过 120 MB 目标。macOS Release 和 iOS 无签名 Release 已在 GitHub Actions 构建通过。四端构建结果见[远程工作流](https://github.com/daemonx666/omnimusic/actions/workflows/verify.yml)。实体设备验收尚未完成。
+本轮 Android ARM64 测试包在 5000 首混合曲库上通过了覆盖安装和重启恢复检查。Android 35 模拟器[锁屏播放半小时](docs/verification.md#android-锁屏复测)，换曲 66 次，PSS 峰值为 119.85 MB。亮屏切换时曾达到 121.60 MB。macOS、Windows 和 iOS 的[历史云端构建](https://github.com/daemonx666/omnimusic/actions/workflows/verify.yml)早于这些改动。实体设备验收尚未完成。
 
 [验证记录](docs/verification.md) · [开发进度](docs/progress.md) · [首版规格](docs/specs/2026-12-11-omnimusic-v1.md) · [架构说明](docs/architecture.md)
 
@@ -12,7 +12,7 @@ Android 已构建 ARM64 和三架构通用版的 Debug、Profile 与未签名 Re
 
 | 首页 | 正在播放 | 家庭共享曲库 |
 | --- | --- | --- |
-| ![简体中文首页与五千首歌的混合曲库](docs/evidence/android35-zh-restore.png) | ![正在播放月落潮生](docs/evidence/android35-current-player.png) | ![另一台设备授权共享的曲库](docs/evidence/android35-shared.png) |
+| ![简体中文首页与五千首歌的混合曲库](docs/evidence/android35-zh-restore.png) | ![亮屏恢复后正在播放月落潮生](docs/evidence/android35-roadmap-awake.png) | ![另一台设备授权共享的曲库](docs/evidence/android35-shared.png) |
 
 [每日推荐](docs/evidence/android35-zh-personal.png)　[关闭个性化](docs/evidence/android35-zh-random.png)　[专辑接收](docs/evidence/android35-album.png)　[内嵌歌词](docs/evidence/android35-lyrics.png)　[系统锁屏](docs/evidence/android35-lockscreen.png)
 
@@ -41,7 +41,7 @@ flutter devices
 flutter build apk --debug
 ```
 
-本地测试包位于 `build/app/outputs/flutter-apk`。ARM64 设备优先用 `app-arm64-v8a-profile.apk`。需要兼容 ARMv7 或 x86-64 时可选 `app-profile.apk`。这两份使用本机测试签名，不能用作正式发行版。通用包的额外架构只完成了构建和依赖检查。详见[平台说明](docs/platforms.md)。
+本地测试包位于 `build/app/outputs/flutter-apk`。本轮 ARM64 测试包 `OmniMusic-1.0.0-arm64-qa4.apk` 使用调试签名，附校验清单和独立符号文件，见[构建说明](docs/platforms.md#android-arm64-测试包)。旧版 `app-profile.apk` 支持额外架构，未包含本轮功能。正式发行需单独签名。
 
 ## 使用
 
@@ -54,16 +54,21 @@ flutter build apk --debug
 - Android 将下载保留在应用目录。「设置 → 保存位置」可选择额外导出到授权文件夹。卸载应用前备份需要保留的曲目。
 - 「搜索」可在聚合和分音源之间切换。点聚合结果选择来源和音源提供的音质。若歌单里的歌曲失效，在歌曲菜单选择「切换音源或重新匹配」，确认后才替换，可从同一菜单恢复。歌单管理提供 JSON 快照导出。
 - 「首页 → 每日推荐 / 私人 FM」仅使用本地曲库。可从设置关闭个性化。「曲库 → 智能歌单」可组合艺人、流派、年份、文件夹、喜欢、添加时间和播放次数，试听后固定快照。重复曲目仅提示文件路径。
+- 「曲库 → 筛选曲库」可按流派、起止年份、文件夹、艺人、喜欢、添加时间和播放次数组合筛选。筛选结果可以直接播放，也可以保存为智能歌单。
 - 「曲库 → 导入歌单」可读取 CSV、TXT、M3U、JSON 文件，或粘贴「歌名 - 歌手」列表。只导入歌曲信息，再从本地曲库和已启用的音源中匹配。歌单链接需要支持导入的插件来读取。歌单管理菜单可导出为 M3U 或 CSV。
-- 「曲库 → 从其他播放器迁入」查找网易云音乐、QQ 音乐、酷狗、酷我下载的普通歌曲。加密的会员下载只计数，不导入。曲库目录里带同名 CUE 的整轨文件会按曲目拆开。
+- 「曲库 → 从其他播放器迁入」查找网易云音乐、QQ 音乐、酷狗、酷我下载的普通歌曲。加密的会员下载只计数，不导入。带 CUE 的专辑按分曲入库。将同一整轨的相邻分曲按原顺序加入队列，可连续解码。Android 需通过「添加目录」授权 CUE 所在文件夹。
 - 在正在播放页点击调节图标，可手动匹配本地 LRC 或歌词插件，设置逐曲偏移、翻译、增益或睡眠定时。macOS 和 Windows 另有桌面歌词。自动音量校正使用曲目自带的 ReplayGain 信息。
-- 在正在播放页点调色板图标，可切换布局、选择背景图片、开启频谱或波形进度条，或预览并保存自己的外观。调节图标里的「循环播放…」可重复一句、两句或自选的一段，「微调这句歌词」可单独挪动当前句。长按歌词可生成分享图，Android 上还可以做成带原声的竖屏短片。macOS 和 Windows 的播放条另有迷你播放器按钮。
+- 在正在播放页点调色板图标，可切换布局、选择背景图片、开启频谱或波形进度条，或预览并保存自己的外观。调节图标里的「循环播放…」可重复一句、两句或自选的一段，「微调这句歌词」可单独挪动当前句。MP3 可读取 ID3 内嵌逐词歌词。长按歌词可生成分享图。
+- 在歌词分享页选「做成短片」可导出 5 至 30 秒的竖屏 MP4。Android 和 macOS 使用系统编码器，Windows 需要在 PATH 中提供支持 H.264 和 AAC 的 FFmpeg。在线点播需音源允许下载，临时音频上限 256 MiB，不支持直播或 HLS。
+- macOS 和 Windows 从播放条进入迷你播放器。「迷你窗外观」可以单独选用已保存的外观预设、开关单行同步歌词和频谱。均衡器支持按当前输出设备分别保存曲线。
 - 默认皮肤是深色的「科技玻璃」。「设置 → 皮肤」可换成「简约」「经典」或已安装的插件皮肤。皮肤的写法见[插件开发文档](docs/plugins.md#界面质感--chrome)。
 - 「设置 → 听歌」可调均衡器、播放速度（0.5 至 3 倍）和歌曲间淡入淡出，前两项也在播放页的调节图标里。淡入淡出仅用于本地歌曲，同一专辑的连续曲目保持无缝播放。
 - 选择本地 MP3 或 FLAC，在更多菜单中批量编辑标签，写入前可预览，之后可从「设置 → 撤销标签修改」恢复。
 - 「设置 → 备份与恢复」可导出歌单、喜欢、历史、歌词绑定和外观。备份未加密，不含音频和账号信息。
-- 「设置 → 个人音源」可连接 Subsonic、Navidrome、Jellyfin、WebDAV 和播客 RSS。「音源状态」显示会话内的调用成功率、最近耗时和错误。详见[连接说明](docs/personal-sources.md)与[真实服务验证](docs/personal-live.md)。
+- 「设置 → 个人音源」可连接 Subsonic、Navidrome、Jellyfin、WebDAV 和播客 RSS。播客自然播完后会自动标记已听，可在订阅内切换状态或只看未听。「音源状态」显示会话内的调用成功率、最近耗时和错误。详见[连接说明](docs/personal-sources.md)与[真实服务验证](docs/personal-live.md)。
 - 「设备与互传」中可为已配对设备开启家庭共享，或将本地与共享曲目的播放队列接力到另一台设备。详见[局域网使用说明](docs/lan.md)。
+
+独立的[插件市场](market/index.html)可离线浏览示例和社区仓库，支持查看权限、复制导入地址和在应用内检查社区插件。见[本地运行与目录生成说明](market/README.md)。
 
 ## 后续开发
 

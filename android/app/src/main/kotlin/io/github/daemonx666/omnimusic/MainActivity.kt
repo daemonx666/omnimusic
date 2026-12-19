@@ -278,6 +278,17 @@ class MainActivity : AudioServiceActivity() {
         } catch (e: Exception) { callback.error("directory", e.message ?: "Unable to save directory access", null) }
     }
 
+    override fun onStop() {
+        // AudioService retains the engine after the UI disappears. Let the
+        // rasterizer release cached render targets while it still has a
+        // surface. FlutterActivity.onStop hides the FlutterView.
+        val engine = flutterEngine
+        if (!isChangingConfigurations && engine?.renderer?.isDisplayingFlutterUi == true) {
+            engine.dartExecutor.notifyLowMemoryWarning()
+        }
+        super.onStop()
+    }
+
     override fun onDestroy() {
         if (isFinishing && !isChangingConfigurations) {
             PlatformState.treeResult?.error("cancelled", "Directory selection cancelled", null)

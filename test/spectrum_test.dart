@@ -57,6 +57,23 @@ void main() {
     expect(after.every((v) => v == 0), isTrue);
   });
 
+  test(
+    'hiding releases the waveform and never starts a hidden decode',
+    () async {
+      final messages = <String>[];
+      final analyzer = SpectrumAnalyzer(dir.path, messages.add);
+      final old = Song('l:1', 'Other', path: '/no-such-file', ms: 1000);
+      analyzer.current.value = Spectrum(Uint8List(Spectrum.bands));
+      analyzer.setVisible(false);
+      expect(analyzer.current.value, isNull);
+      analyzer.show(old);
+      analyzer.setVisible(true);
+      expect(analyzer.showing(old), isFalse);
+      await analyzer.close();
+      expect(messages, isEmpty);
+    },
+  );
+
   test('only local tracks of a supported length are offered', () {
     expect(SpectrumAnalyzer.supports(Song('p:a:1', 'Online', ms: 1000)), false);
     expect(

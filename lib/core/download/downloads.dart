@@ -43,6 +43,18 @@ class Downloads {
   bool downloadable(Song s) => PersonalSources.owns(s)
       ? personal?.available(s) == true
       : plugins.downloadable(s);
+  bool canClip(Song song) =>
+      song.plugin != null && song.plugin != SomaRadio.id && downloadable(song);
+
+  /// Re-enabling a source never revives an earlier grant.
+  bool Function() clipPermission(Song song) {
+    if (song.path != null) return () => true;
+    final id = song.plugin;
+    if (id == null || !canClip(song)) return () => false;
+    final token = _epoch(id);
+    return () => !_closed && token == _epoch(id) && canClip(song);
+  }
+
   int _epoch(String id) => _generations[id] ?? 0;
   void _verify(Song s, int token) {
     if (_closed ||
@@ -563,7 +575,64 @@ class Downloads {
     await _save(job['id']);
   }
 
-  Future<void> _download(Json job, Song s, Network net) async {
+  /// A clip borrows the normal download path, including the source's download
+  /// permission, redirect policy and revocation. The caller owns a fresh
+  /// scratch directory and discards it after encoding, even on failure.
+  Future<File> clipAudio(
+    Song song,
+    Directory folder, {
+    required bool Function() cancelled,
+    void Function(int received, int? total)? onProgress,
+  }) async {
+    final id = song.plugin;
+    if (id == null || !canClip(song)) {
+      throw const FormatException('Source unavailable');
+    }
+    final token = _epoch(id);
+    final job = <String, dynamic>{
+      'id': uid(),
+      'state': 'running',
+      'folder': folder.path,
+    };
+    final net = Network([]);
+    final connections = _activeStreams.putIfAbsent(id, () => {});
+    connections.add(net);
+    final elapsed = Stopwatch()..start();
+    bool expired() => elapsed.elapsed >= const Duration(minutes: 5);
+    void check(int received, int? total) {
+      if (cancelled()) throw StateError('Clip cancelled');
+      if (expired()) throw TimeoutException('Clip audio');
+      _verify(song, token);
+      if (received > _clipLimit || (total ?? 0) > _clipLimit) {
+        throw const FormatException('Clip audio too large');
+      }
+      onProgress?.call(received, total);
+    }
+
+    // Stop even a stalled socket when the editor closes.
+    final timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (cancelled() || expired()) net.close();
+    });
+    try {
+      check(0, null);
+      await _download(job, song, net, clip: check);
+      check(job['bytes'], job['total']);
+      return File(job['path']);
+    } finally {
+      timer.cancel();
+      connections.remove(net);
+      net.close();
+    }
+  }
+
+  static const _clipLimit = 256 * 1024 * 1024;
+
+  Future<void> _download(
+    Json job,
+    Song s,
+    Network net, {
+    void Function(int, int?)? clip,
+  }) async {
     final own = PersonalSources.owns(s);
     final token = _epoch(s.plugin!);
     if (!downloadable(s)) {
@@ -577,13 +646,18 @@ class Downloads {
         throw const FormatException('Source disabled');
       }
       final size = await studio.length();
+      clip?.call(0, size);
       await checkCapacity(folder, size);
-      final output = await reserve(folder, '${_title(s)}.mp3');
+      final output = await reserve(
+        folder,
+        clip == null ? '${_title(s)}.mp3' : 'audio.mp3',
+      );
       await studio.copy(output.path);
       job.addAll({'bytes': size, 'total': size, 'path': output.path});
       return;
     }
     final data = await _address(s, true);
+    clip?.call(0, data['size'] is int ? data['size'] : null);
     if (job['state'] != 'running') return;
     _verify(s, token);
     final uri = Uri.parse(data['url']);
@@ -679,7 +753,16 @@ class Downloads {
         throw const HttpException('Invalid content range');
       }
     }
-    await checkCapacity(folder, response.contentLength.clamp(0, 1 << 48));
+    final knownSize =
+        rangeTotal ??
+        (response.contentLength < 0 ? null : response.contentLength + start);
+    clip?.call(0, knownSize);
+    await checkCapacity(
+      folder,
+      clip == null
+          ? response.contentLength.clamp(0, 1 << 48)
+          : knownSize ?? _clipLimit,
+    );
     if (job['state'] != 'running') return;
     // Truncate before persisting a replacement validator. If the process
     // stops before the next write, old bytes can never carry the new ETag.
@@ -697,12 +780,14 @@ class Downloads {
           (response.contentLength < 0
               ? data['size'] ?? 0
               : response.contentLength + start);
-      await _save(job['id']);
+      if (clip == null) await _save(job['id']);
       await for (final chunk in response.timeout(const Duration(seconds: 30))) {
         if (job['state'] != 'running') return;
+        clip?.call(start + chunk.length, knownSize);
         await out.writeFrom(chunk);
         start += chunk.length;
         job['bytes'] = start;
+        if (clip != null) continue;
         if (now() - last > 300) {
           last = now();
           progress?.cancel();
@@ -736,6 +821,11 @@ class Downloads {
       } finally {
         await input.close();
       }
+    }
+    if (clip != null) {
+      final target = await file.rename(p.join(folder, '${job["id"]}$ext'));
+      job['path'] = target.path;
+      return;
     }
     final name = _title(s);
     final target = await reserve(folder, '$name$ext');

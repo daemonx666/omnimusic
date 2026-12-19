@@ -9,6 +9,13 @@ class ClipRange {
   const ClipRange(this.start, this.end);
   int get length => end - start;
 
+  /// Playback and lyric preview remain relative to the CUE track. Only the
+  /// encoder adds the album-file position, exactly once.
+  ClipRange inFile(int cueStart) {
+    if (cueStart < 0) throw RangeError.value(cueStart, 'cueStart');
+    return ClipRange(start + cueStart, end + cueStart);
+  }
+
   /// Lines [first] to [last], shifted by the lyric [offset]. Null when the
   /// selection is too short. A long selection ends after [longest].
   static ClipRange? of(

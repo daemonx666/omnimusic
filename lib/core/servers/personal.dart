@@ -135,6 +135,9 @@ class PersonalSources {
     : vault = vault ?? DeviceVault();
   final servers = <String, Server>{};
   final _links = <String, Uri>{};
+  final _played = <String>{};
+  void Function()? onEpisodeChange;
+  Future<void> _episodeWrites = Future.value();
   final _requests = <String, Set<Network>>{};
   final _approved = <String, Set<String>>{};
   Future<bool> Function(String id, String host)? approveMedia;
@@ -144,9 +147,42 @@ class PersonalSources {
   Iterable<Server> get active => servers.values.where((s) => s.enabled);
   bool available(Song song) => servers[song.plugin]?.enabled == true;
 
+  static final _episodeId = RegExp(r'^[a-f0-9]{64}$');
+  bool isEpisode(Song song) =>
+      servers[song.plugin]?.kind == ServerKind.rss &&
+      _episodeId.hasMatch(song.sourceId) &&
+      song.key == 'p:${song.plugin}:${song.sourceId}';
+  bool played(Song song) => _played.contains(song.key);
+
+  /// Keep only the existing opaque per-feed key, never a GUID or enclosure.
+  /// Serialize natural completion with a manual change made at the same time.
+  Future<void> markPlayed(Song song, bool value) {
+    final next = _episodeWrites.then((_) async {
+      if (!isEpisode(song)) throw StateError('Unknown podcast episode');
+      if (played(song) == value) return;
+      if (value) {
+        await db.put('playedEpisodes', song.key, {'played': true});
+        _played.add(song.key);
+      } else {
+        await db.remove('playedEpisodes', song.key);
+        _played.remove(song.key);
+      }
+      onEpisodeChange?.call();
+    });
+    _episodeWrites = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> get pendingEpisodes => _episodeWrites;
+
   Future<void> init() async {
     for (final e in (await db.records('servers')).entries) {
       servers[e.key] = Server.parse(e.key, e.value);
+    }
+    for (final e in (await db.records('playedEpisodes')).entries) {
+      if (e.value['played'] == true && isEpisode(Song(e.key, ''))) {
+        _played.add(e.key);
+      }
     }
   }
 
@@ -235,8 +271,21 @@ class PersonalSources {
   Future<void> remove(String id) async {
     await enable(id, false);
     await vault.forget(id);
-    await db.remove('servers', id);
-    servers.remove(id);
+    final old = servers.remove(id);
+    await pendingEpisodes;
+    final episodes = _played.where((key) => key.startsWith('p:$id:')).toList();
+    try {
+      await db.transaction(() async {
+        await db.remove('servers', id);
+        for (final key in episodes) {
+          await db.remove('playedEpisodes', key);
+        }
+      });
+      _played.removeAll(episodes);
+    } catch (_) {
+      if (old != null) servers[id] = old;
+      rethrow;
+    }
     health.entries.remove(id);
   }
 
@@ -260,6 +309,7 @@ class PersonalSources {
     String folder = '',
     int offset = 0,
     int limit = 100,
+    bool unplayedOnly = false,
   }) => health.measure(id, 'search', () async {
     final s = _active(id);
     final credentials = await _connection(s);
@@ -271,6 +321,7 @@ class PersonalSources {
       folder,
       offset,
       limit,
+      unplayedOnly: unplayedOnly,
     );
     if (_active(id) != s) throw StateError('Source changed');
     return page;
@@ -316,8 +367,9 @@ class PersonalSources {
     String q,
     String folder,
     int offset,
-    int limit,
-  ) async {
+    int limit, {
+    bool unplayedOnly = false,
+  }) async {
     if (offset < 0 || limit < 1 || limit > 200) {
       throw const FormatException('Invalid page');
     }
@@ -483,6 +535,7 @@ class PersonalSources {
             meta: {if (dav) 'remotePath': rawId},
           );
           if (!matches(song, q)) continue;
+          if (!dav && unplayedOnly && played(song)) continue;
           if (passed++ < offset) continue;
           if (tracks.length >= limit) {
             more = true;

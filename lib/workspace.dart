@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'core/android_memory.dart';
 import 'core/app_release.dart';
 import 'core/db/aliases.dart';
 import 'core/db/store.dart';
@@ -76,10 +77,12 @@ class Workspace extends ChangeNotifier {
   bool get desktopLyrics => settings['desktopLyrics'] == true;
   bool get desktop => Platform.isMacOS || Platform.isWindows;
 
-  /// Lyric clips need the Android media encoder.
+  /// Android uses MediaCodec. Desktop checks for FFmpeg at export time.
   @visibleForTesting
   static bool clipOverride = false;
-  bool get lyricClips => Platform.isAndroid || clipOverride;
+  bool get nativeLyricClips =>
+      Platform.isAndroid || Platform.isMacOS || clipOverride;
+  bool get lyricClips => nativeLyricClips || Platform.isWindows;
   int get lyricTime => deck.position.value.inMilliseconds - lyricOffset;
   late final Scanner scanner;
   late final Journal journal;
@@ -143,6 +146,10 @@ class Workspace extends ChangeNotifier {
   }
 
   bool _foreground = true, _rescan = false, _manualPending = false;
+  late final _androidHeap = AndroidHeapTrim(
+    () => platform.invokeMethod<int>('sdk'),
+    log,
+  );
   Set<String> get manualTrees =>
       Set<String>.from(settings['manualTrees'] ?? []);
   bool _autoRoot(String root) => !manualTrees.contains(root);
@@ -201,6 +208,7 @@ class Workspace extends ChangeNotifier {
   Future<void> init() async {
     settings.addAll(await db.read('app', 'settings'));
     await personal.init();
+    personal.onEpisodeChange = changed;
     db.writePrivate = (key, value) => personal.vault.put('track.$key', value);
     db.readPrivate = (key) => personal.vault.read('track.$key');
     db.protection = RecordProtection(personal.vault.read, personal.vault.put);
@@ -342,11 +350,22 @@ class Workspace extends ChangeNotifier {
                   'io.github.daemonx666.omnimusic.playback',
               androidNotificationChannelName: 'OmniMusic',
               androidNotificationIcon: 'drawable/omni_playback',
+              artDownscaleWidth: 256,
+              artDownscaleHeight: 256,
             ),
           )
         : handler;
     deck.onLocalUnavailable = (song) {
       if (!_disposed) unawaited(reportUnavailable(song));
+    };
+    deck.onTrackCompleted = (song) {
+      if (!_disposed && personal.isEpisode(song)) {
+        unawaited(
+          personal.markPlayed(song, true).catchError((Object e) {
+            log('Podcast · ${e.runtimeType}');
+          }),
+        );
+      }
     };
     deck.crossfadeSeconds = switch (settings['crossfade']) {
       final int seconds => seconds.clamp(0, 12),
@@ -391,6 +410,10 @@ class Workspace extends ChangeNotifier {
     if (desktop) deck.position.addListener(_displayLyrics);
     if (desktop) {
       platform.setMethodCallHandler((call) async {
+        if (call.method == 'outputRoute') {
+          await routeChanged(call.arguments);
+          return;
+        }
         if (call.method == 'miniFrame') {
           final frame = call.arguments;
           if (mini && frame is List && frame.length == 4) {
@@ -418,10 +441,15 @@ class Workspace extends ChangeNotifier {
       platform.setMethodCallHandler((call) async {
         if (call.method == 'outputRoute') await routeChanged(call.arguments);
       });
+    }
+    if (Platform.isAndroid || desktop) {
+      final revision = _outputRevision;
       unawaited(
         platform
             .invokeMethod<Object?>('outputRoute')
-            .then(routeChanged)
+            .then((value) async {
+              if (revision == _outputRevision) await routeChanged(value);
+            })
             .catchError((Object e) => log('Output route · ${e.runtimeType}')),
       );
     }
@@ -509,6 +537,9 @@ class Workspace extends ChangeNotifier {
 
   /// The output that plays now, where the system reports it.
   ({String kind, String name})? output;
+  int _outputRevision = 0;
+  String? _outputKey;
+  Future<void> _equalizerTail = Future.value();
   final _parts = <String>{};
 
   Future<void> reload() async {
@@ -647,16 +678,27 @@ class Workspace extends ChangeNotifier {
   }
 
   void foreground(bool active) {
-    if (_disposed) return;
+    // Flutter reports hidden, paused and sometimes detached for one exit.
+    // One cache release is enough for the entire background interval.
+    if (_disposed || !active && !_foreground) return;
+    final resumed = active && !_foreground;
     _foreground = active;
+    if (Platform.isAndroid && active) _androidHeap.cancel();
+    if (Platform.isAndroid || Platform.isIOS) {
+      spectrum.setVisible(active);
+      if (resumed && settings['waveform'] == true) changed();
+    }
     periodic?.cancel();
     debounce?.cancel();
     if (!active) {
       if (Platform.isAndroid || Platform.isIOS) {
+        final released = db.customStatement('PRAGMA shrink_memory').catchError((
+          Object e,
+        ) {
+          if (!_disposed) log('SQLite · ${e.runtimeType}');
+        });
         unawaited(
-          db.customStatement('PRAGMA shrink_memory').catchError((Object e) {
-            if (!_disposed) log('SQLite · ${e.runtimeType}');
-          }),
+          Platform.isAndroid ? _androidHeap.afterCaches(released) : released,
         );
       }
       return;
@@ -1131,6 +1173,7 @@ class Workspace extends ChangeNotifier {
 
   Future<void> close() async {
     _disposed = true;
+    if (Platform.isAndroid) _androidHeap.cancel();
     _lyricGeneration++;
     deck.events.removeListener(_playing);
     if (desktop) {
@@ -1139,7 +1182,9 @@ class Workspace extends ChangeNotifier {
     }
     if (desktop || Platform.isAndroid) platform.setMethodCallHandler(null);
     await _events?.cancel();
+    deck.onTrackCompleted = null;
     personal.close();
+    await personal.pendingEpisodes;
     debounce?.cancel();
     periodic?.cancel();
     for (final watcher in watchers.values) {
@@ -1150,6 +1195,7 @@ class Workspace extends ChangeNotifier {
     await plugins.close();
     await downloads.close();
     await spectrum.close();
+    await _equalizerTail;
     await deck.close();
     await db.close();
     scanProgress.dispose();

@@ -197,8 +197,85 @@ extension _Discovery on _Shell {
     );
   }
 
-  Future<void> editSmart([String? id]) => guard(() async {
-    final original = a.collections.rules[id];
+  Future<void> editSmart([String? id]) => editRule(id: id);
+
+  void setLibraryFilter(SmartRule? value) {
+    chosen.clear();
+    filterRevision = null;
+    filteredSongs = const [];
+    libraryFilter = value?.hasFilters == true ? value : null;
+    redraw();
+  }
+
+  Future<String?> _pickFacet(
+    String label,
+    List<String> choices,
+    String selected,
+  ) {
+    var query = '';
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) {
+          final items = query.isEmpty
+              ? choices
+              : choices
+                    .where((it) => it.toLowerCase().contains(query))
+                    .toList();
+          return AlertDialog(
+            title: Text(label),
+            content: SizedBox(
+              width: 460,
+              height: 380,
+              child: Column(
+                children: [
+                  TextField(
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search),
+                      hintText: t('搜索', 'Search'),
+                    ),
+                    onChanged: (v) =>
+                        update(() => query = v.trim().toLowerCase()),
+                  ),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: items.length + 1,
+                      itemBuilder: (_, i) {
+                        final value = i == 0 ? '' : items[i - 1];
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(i == 0 ? label : value),
+                          trailing: value == selected
+                              ? const Icon(Icons.check)
+                              : null,
+                          onTap: () => Navigator.pop(ctx, value),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(t('取消', 'Cancel')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> editRule({
+    String? id,
+    bool filtering = false,
+    SmartRule? seed,
+  }) => guard(() async {
+    final original = filtering
+        ? libraryFilter
+        : seed ?? a.collections.rules[id];
     String name = original?.name ?? '', artist = original?.artist ?? '';
     int days = original?.days ?? 0, plays = original?.minPlays ?? 0;
     bool liked = original?.liked ?? false;
@@ -212,14 +289,16 @@ extension _Discovery on _Shell {
       final at = SmartRule.folderOf(s);
       if (at != null) folders.update(at, (n) => n + 1, ifAbsent: () => 1);
     }
-    List<String> top(Map<String, int> counts, String keep) => [
-      ...(counts.keys.toList()
-            ..sort((x, y) => counts[y]!.compareTo(counts[x]!)))
-          .take(60),
-      if (keep.isNotEmpty && !counts.containsKey(keep)) keep,
-    ];
-    final genreChoices = top(genres, genre),
-        folderChoices = top(folders, folder);
+    List<String> ordered(Map<String, int> counts, String keep) {
+      if (keep.isNotEmpty) counts.putIfAbsent(keep, () => 0);
+      return counts.keys.toList()..sort((x, y) {
+        final byCount = counts[y]!.compareTo(counts[x]!);
+        return byCount == 0 ? x.compareTo(y) : byCount;
+      });
+    }
+
+    final genreChoices = ordered(genres, genre),
+        folderChoices = ordered(folders, folder);
     final rule = await showDialog<SmartRule>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -235,24 +314,48 @@ extension _Discovery on _Shell {
             yearFrom: yearFrom,
             yearTo: yearTo,
           );
-          final preview = draft().select(a.local, a.journal.likes, d.counts);
+          final valid = draft().validYears;
+          final preview = valid
+              ? draft().select(a.local, a.journal.likes, d.counts)
+              : const <Song>[];
+          Widget facet(
+            String label,
+            String selected,
+            List<String> options,
+            ValueChanged<String> change,
+          ) => ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: text(selected.isEmpty ? label : selected),
+            trailing: const Icon(Icons.arrow_drop_down),
+            onTap: () async {
+              final next = await _pickFacet(label, options, selected);
+              if (ctx.mounted && next != null) update(() => change(next));
+            },
+          );
           String daysLabel(int n) =>
               n == 0 ? t('全部时间', 'Any date') : t('近 $n 天', 'Last $n days');
           String timesLabel(int n) =>
               n == 0 ? t('不限次数', 'Any play count') : t('至少 $n 次', '$n+ plays');
           return AlertDialog(
-            title: Text(t('智能歌单', 'Smart playlist')),
+            title: Text(
+              filtering
+                  ? t('筛选曲库', 'Filter library')
+                  : t('智能歌单', 'Smart playlist'),
+            ),
             content: SizedBox(
               width: 420,
               child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    TextFormField(
-                      initialValue: name,
-                      decoration: InputDecoration(labelText: t('歌单名称', 'Name')),
-                      onChanged: (v) => update(() => name = v),
-                    ),
+                    if (!filtering)
+                      TextFormField(
+                        initialValue: name,
+                        decoration: InputDecoration(
+                          labelText: t('歌单名称', 'Name'),
+                        ),
+                        onChanged: (v) => update(() => name = v),
+                      ),
                     const SizedBox(height: 10),
                     TextFormField(
                       initialValue: artist,
@@ -262,21 +365,11 @@ extension _Discovery on _Shell {
                       onChanged: (v) => update(() => artist = v),
                     ),
                     if (genreChoices.isNotEmpty)
-                      DropdownButton<String>(
-                        isExpanded: true,
-                        value: genre,
-                        items: [
-                          DropdownMenuItem(
-                            value: '',
-                            child: Text(t('全部流派', 'Any genre')),
-                          ),
-                          for (final g in genreChoices)
-                            DropdownMenuItem(
-                              value: g,
-                              child: Text(g, overflow: TextOverflow.ellipsis),
-                            ),
-                        ],
-                        onChanged: (v) => update(() => genre = v ?? ''),
+                      facet(
+                        t('全部流派', 'Any genre'),
+                        genre,
+                        genreChoices,
+                        (v) => genre = v,
                       ),
                     Row(
                       children: [
@@ -300,8 +393,11 @@ extension _Discovery on _Shell {
                                 counterText: '',
                               ),
                               onChanged: (v) => update(() {
-                                final y = int.tryParse(v.trim()) ?? 0;
-                                final year = y >= 1000 && y < 10000 ? y : 0;
+                                final year = v.trim().isEmpty
+                                    ? 0
+                                    : RegExp(r'^[1-9][0-9]{3}$').hasMatch(v)
+                                    ? int.parse(v)
+                                    : -1;
                                 if (i == 0) {
                                   yearFrom = year;
                                 } else {
@@ -313,25 +409,20 @@ extension _Discovery on _Shell {
                         ],
                       ],
                     ),
+                    if (!valid)
+                      Text(
+                        t(
+                          '请输入四位年份，起始年份不能晚于截止年份',
+                          'Enter four-digit years in ascending order.',
+                        ),
+                        style: TextStyle(color: c.danger),
+                      ),
                     if (folderChoices.isNotEmpty)
-                      DropdownButton<String>(
-                        isExpanded: true,
-                        value: folder,
-                        items: [
-                          DropdownMenuItem(
-                            value: '',
-                            child: Text(t('全部文件夹', 'Any folder')),
-                          ),
-                          for (final f in folderChoices)
-                            DropdownMenuItem(
-                              value: f,
-                              child: Text(
-                                p.basename(f),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                        ],
-                        onChanged: (v) => update(() => folder = v ?? ''),
+                      facet(
+                        t('全部文件夹', 'Any folder'),
+                        folder,
+                        folderChoices,
+                        (v) => folder = v,
                       ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
@@ -389,20 +480,27 @@ extension _Discovery on _Shell {
                 child: Text(t('取消', 'Cancel')),
               ),
               FilledButton(
-                onPressed: name.trim().isEmpty
+                onPressed: !valid || !filtering && name.trim().isEmpty
                     ? null
                     : () => Navigator.pop(ctx, draft()),
-                child: Text(t('保存', 'Save')),
+                child: Text(
+                  filtering ? t('应用筛选', 'Apply filters') : t('保存', 'Save'),
+                ),
               ),
             ],
           );
         },
       ),
     );
-    if (rule == null) return;
+    if (rule == null || !mounted) return;
+    if (filtering) {
+      setLibraryFilter(rule);
+      return;
+    }
     final key = id ?? uid();
     await a.collections.saveRule(key, rule);
     smartId = key;
+    if (seed != null && mounted) go(13);
   });
 
   Widget smartPlaylists() {

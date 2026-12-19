@@ -58,13 +58,64 @@ class _MiniPlayerState extends State<_MiniPlayer> {
     ),
   );
 
-  Widget _lyric() => ValueListenableBuilder(
+  Widget _appearance() {
+    final app = s.a, t = s.t;
+    final spectrum = app.settings['miniSpectrum'] == true;
+    final lyrics = app.settings['miniLyrics'] != false;
+    return PopupMenuButton<String>(
+      tooltip: t('迷你窗外观', 'Mini player appearance'),
+      icon: const Icon(Icons.tune, size: 20),
+      onSelected: (id) => s.guard(() async {
+        switch (id) {
+          case 'toggle-lyrics':
+            await app.set('miniLyrics', !lyrics);
+          case 'toggle-spectrum':
+            await app.set('miniSpectrum', !spectrum);
+            if (spectrum &&
+                app.settings['waveform'] != true &&
+                app.settings['spectrum'] != true) {
+              app.spectrum.clear();
+            }
+          default:
+            await app.set('miniPreset', id);
+        }
+      }),
+      itemBuilder: (_) => [
+        CheckedPopupMenuItem(
+          value: 'toggle-lyrics',
+          checked: lyrics,
+          child: Text(t('单行歌词', 'Synced line')),
+        ),
+        CheckedPopupMenuItem(
+          value: 'toggle-spectrum',
+          checked: spectrum,
+          child: Text(t('实时频谱', 'Spectrum')),
+        ),
+        const PopupMenuDivider(),
+        for (final e in {
+          'player': t('跟随播放页', 'Follow player'),
+          'skin': t('皮肤默认', 'Skin defaults'),
+          'cover': t('歌曲封面', 'Artwork'),
+          for (final e in app.looks.entries) e.key: e.value.name,
+        }.entries)
+          CheckedPopupMenuItem(
+            value: e.key,
+            checked: app.miniPreset == e.key,
+            child: Text(e.value, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+      ],
+    );
+  }
+
+  Widget _lyric(PlayerLook look) => ValueListenableBuilder(
     valueListenable: s.d.position,
     builder: (_, _, _) {
-      final index = Lyric.active(s.a.lyrics, s.a.lyricTime);
+      final index = s.a.settings['miniLyrics'] == false
+          ? -1
+          : Lyric.active(s.a.lyrics, s.a.lyricTime);
       return s.text(
         index < 0 ? s.d.current?.artist ?? '' : s.a.lyrics[index].text,
-        size: 12,
+        size: 12 * look.lyricScale.clamp(.85, 1.25),
         color: context.omni.textSecondary,
       );
     },
@@ -73,7 +124,13 @@ class _MiniPlayerState extends State<_MiniPlayer> {
   @override
   Widget build(BuildContext context) {
     final t = s.t, c = context.omni, song = s.d.current;
-    final look = s.a.playerLook;
+    final look = s.a.miniLook;
+    final colors = c.copyWith(primary: s._accent(look));
+    final showSpectrum =
+        s.a.settings['miniSpectrum'] == true &&
+        !MediaQuery.disableAnimationsOf(context) &&
+        song != null &&
+        SpectrumAnalyzer.supports(song);
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -92,15 +149,18 @@ class _MiniPlayerState extends State<_MiniPlayer> {
                     s.cover(song, 48),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          s.text(
-                            song?.title ?? t('尚未播放', 'Not playing'),
-                            bold: true,
-                          ),
-                          _lyric(),
-                        ],
+                      child: MediaQuery.withClampedTextScaling(
+                        maxScaleFactor: 1.1,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            s.text(
+                              song?.title ?? t('尚未播放', 'Not playing'),
+                              bold: true,
+                            ),
+                            _lyric(look),
+                          ],
+                        ),
                       ),
                     ),
                     s.icon(
@@ -120,13 +180,34 @@ class _MiniPlayerState extends State<_MiniPlayer> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
-                s.timeline(),
+                SizedBox(
+                  height: 24,
+                  child: Stack(
+                    alignment: Alignment.bottomCenter,
+                    children: [
+                      if (showSpectrum)
+                        Positioned(
+                          top: 0,
+                          height: 13,
+                          left: 48,
+                          right: 48,
+                          child: _SpectrumBars(
+                            app: s.a,
+                            song: song,
+                            playing: s.d.playing,
+                            color: colors.primary,
+                          ),
+                        ),
+                      s.timeline(colors: colors),
+                    ],
+                  ),
+                ),
                 // The controls shrink before they can overflow a narrow window.
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Row(
                     children: [
+                      _appearance(),
                       s.icon(
                         Icons.volume_up_outlined,
                         _volume,
@@ -149,7 +230,7 @@ class _MiniPlayerState extends State<_MiniPlayer> {
                         Icons.queue_music_rounded,
                         _toggleQueue,
                         t('播放队列', 'Queue'),
-                        color: queue ? c.primary : null,
+                        color: queue ? colors.primary : null,
                       ),
                     ],
                   ),

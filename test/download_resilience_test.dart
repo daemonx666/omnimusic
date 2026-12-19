@@ -11,6 +11,64 @@ import 'package:omnimusic/core/plugins/plugins.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  test(
+    'clip download rejects live, HLS, oversized and unapproved media',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('omni-clip-policy-');
+      final db = Store.memory();
+      final plugins = Plugins(db, dir.path, () {}, (_) {}, (_) {});
+      final scratch = await dir.createTemp('scratch-');
+      final manager = Downloads(
+        db,
+        plugins,
+        dir.path,
+        {},
+        () {},
+        (_, _) async => fail('unexpected import'),
+      )..checkCapacity = (_, _) async => fail('should reject before writing');
+      addTearDown(() async {
+        await manager.close();
+        await plugins.close();
+        await db.close();
+        await dir.delete(recursive: true);
+      });
+      await plugins.install(
+        Bundle.script('source.js', '''
+// @omnimusic {"id":"clip.policy","permissions":{"network":["127.0.0.1"]}}
+export function download({id}) {
+  const url = 'http://127.0.0.1/audio.mp3';
+  if (id === 'radio') return {url, live: true};
+  if (id === 'playlist') return {url, type: 'hls'};
+  if (id === 'oversize') return {url, size: 268435457};
+  return {url: 'https://outside.invalid/song.mp3'};
+}
+'''),
+      );
+      for (final (id, reason) in [
+        ('radio', 'Live stream'),
+        ('playlist', 'HLS'),
+        ('oversize', 'Clip audio too large'),
+        ('denied', 'Domain denied'),
+      ]) {
+        final track = Song('p:clip.policy:$id', id);
+        await expectLater(
+          manager.clipAudio(track, scratch, cancelled: () => false),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'reason',
+              startsWith(reason),
+            ),
+          ),
+        );
+      }
+      expect(manager.canClip(Song('p:omni.radio:live', 'Station')), isFalse);
+      expect(scratch.listSync(), isEmpty);
+      expect(manager.jobs, isEmpty);
+      expect(await db.records('downloads'), isEmpty);
+    },
+  );
+
   for (final mode in ['missing', 'weak', 'changed', 'interrupted']) {
     test('partial download preserves entity integrity when $mode', () async {
       final dir = await Directory.systemTemp.createTemp('omni-entity-');

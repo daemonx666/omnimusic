@@ -15,6 +15,7 @@ import 'package:omnimusic/core/library/scanner.dart';
 import 'package:omnimusic/core/player/deck.dart';
 import 'package:omnimusic/core/player/equalizer.dart';
 import 'package:omnimusic/core/plugins/plugins.dart';
+import 'package:omnimusic/core/servers/personal.dart';
 import 'package:omnimusic/core/skins/builtin.dart';
 import 'package:omnimusic/core/sync/journal.dart';
 import 'package:omnimusic/core/transfer/lan.dart';
@@ -22,6 +23,9 @@ import 'package:omnimusic/main.dart';
 import 'package:omnimusic/workspace.dart';
 
 class _Picker extends FilePicker {
+  final Directory directory;
+  _Picker(this.directory);
+  File? destination;
   Uint8List? saved;
   String? open;
   @override
@@ -35,7 +39,8 @@ class _Picker extends FilePicker {
     bool lockParentWindow = false,
   }) async {
     saved = bytes;
-    return '/picked/$fileName';
+    destination = File('${directory.path}/$fileName');
+    return destination!.path;
   }
 
   @override
@@ -68,6 +73,48 @@ class _Deck extends Deck {
   Future<void> setCrossfade(int seconds) async => crossfadeSeconds = seconds;
 }
 
+/// The window channel is mocked on every host, including Linux CI.
+class _DesktopWorkspace extends Workspace {
+  _DesktopWorkspace(super.db, super.home);
+  @override
+  bool get desktop => true;
+}
+
+class _PodcastWorkspace extends Workspace {
+  _PodcastWorkspace(super.db, super.home);
+  late final _feed = _Feed(db, health)..onEpisodeChange = changed;
+  @override
+  PersonalSources get personal => _feed;
+}
+
+/// One item per page, using real played-state storage and notifications.
+class _Feed extends PersonalSources {
+  _Feed(super.db, super.health) {
+    const server = Server('personal.qa', '周末节目', ServerKind.rss);
+    servers[server.id] = server;
+  }
+
+  @override
+  Future<Catalog> list(
+    String id, {
+    String query = '',
+    String folder = '',
+    int offset = 0,
+    int limit = 100,
+    bool unplayedOnly = false,
+  }) async {
+    final page = [
+      for (final n in [1, 2])
+        Song('p:$id:${n.toString().padLeft(64, '0')}', '第 $n 集'),
+    ].where((s) => !unplayedOnly || !played(s)).skip(offset).toList();
+    return (
+      tracks: page.take(1).toList(),
+      folders: <String, String>{},
+      more: page.length > 1,
+    );
+  }
+}
+
 /// Answers for one made-up online source without a script engine.
 class _Online extends Plugins {
   _Online(super.db, super.root, super.changed, super.prompt, super.log);
@@ -98,18 +145,27 @@ void main() {
   List<String>? logs;
   setUp(() {
     dir = Directory.systemTemp.createTempSync('omni-pages-');
-    FilePicker.platform = picker = _Picker();
+    FilePicker.platform = picker = _Picker(dir);
   });
   tearDown(() => dir.deleteSync(recursive: true));
 
-  Future<Workspace> start(WidgetTester tester, Size size) async {
+  Future<Workspace> start(
+    WidgetTester tester,
+    Size size, {
+    bool desktop = false,
+    bool podcast = false,
+  }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     const links = MethodChannel('com.llfbandit.app_links/events');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(links, (_) async => null);
     addTearDown(tester.view.reset);
-    final app = Workspace(Store.memory(), '${dir.path}/home');
+    final app = desktop
+        ? _DesktopWorkspace(Store.memory(), '${dir.path}/home')
+        : podcast
+        ? _PodcastWorkspace(Store.memory(), '${dir.path}/home')
+        : Workspace(Store.memory(), '${dir.path}/home');
     await tester.runAsync(() async {
       await Directory('${dir.path}/music').create();
       for (final name in ['dawn', 'tide']) {
@@ -210,6 +266,179 @@ void main() {
     expect(tester.takeException(), isNull);
   }
 
+  testWidgets(
+    'filters intersect, clear and save without changing the library',
+    (tester) async {
+      final app = await start(tester, const Size(390, 844));
+      final keep = Song(
+        'l:jazz',
+        '雨后',
+        artist: '晴空',
+        ms: 83000,
+        path: '/Music/A/sub/song.mp3',
+        meta: {
+          'genres': ['Jazz', 'Fusion'],
+          'year': 2021,
+        },
+      );
+      final other = Song(
+        'l:other',
+        '夜色',
+        artist: '同名',
+        ms: 10000,
+        path: '/Music/B/sub/song.mp3',
+        meta: {
+          'genres': ['Jazz'],
+          'year': 2024,
+        },
+      );
+      app.local = [keep, other];
+      app.changed();
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('曲库').last);
+      await tap(tester, find.byTooltip('筛选曲库'));
+      await tap(tester, find.text('全部流派').last);
+      await tap(tester, find.text('Jazz'));
+      await tap(tester, find.text('全部文件夹').last);
+      await tap(tester, find.text('/Music/A/sub'));
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '起始年份'),
+        '2025',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '截止年份'),
+        '2021',
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('起始年份不能晚于'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '应用筛选'))
+            .onPressed,
+        isNull,
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '起始年份'),
+        '2021',
+      );
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('应用筛选'));
+      expect(find.text('1  ·  1:23'), findsOneWidget);
+      expect(find.text('雨后'), findsOneWidget);
+      expect(find.text('夜色'), findsNothing);
+      expect(app.local, [keep, other]);
+      await tap(tester, find.byTooltip('清除筛选'));
+      expect(find.text('2  ·  1:33'), findsOneWidget);
+      await tap(tester, find.byTooltip('筛选曲库'));
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '艺人（可选）'),
+        '晴空',
+      );
+      await tap(tester, find.text('应用筛选'));
+      await tap(tester, find.byTooltip('保存为智能歌单'));
+      await tester.enterText(find.widgetWithText(TextFormField, '歌单名称'), '雨天');
+      await tap(tester, find.text('保存'));
+      await settle(tester, () => app.collections.rules.isNotEmpty);
+      final rule = app.collections.rules.values.single;
+      expect(rule.name, '雨天');
+      expect(rule.select(app.local, {}, {}), [keep]);
+      await stop(tester, app);
+    },
+  );
+
+  testWidgets('unplayed pages do not lose the next episode after marking', (
+    tester,
+  ) async {
+    final app = await start(tester, const Size(390, 844), podcast: true);
+    await tap(tester, find.text('曲库').last);
+    await tap(tester, find.text('个人音源'));
+    await tap(tester, find.text('周末节目'));
+    await tap(tester, find.byTooltip('只看未听'));
+    expect(find.text('第 1 集'), findsOneWidget);
+    await tap(tester, find.byTooltip('未听，标记为已听'));
+    await settle(tester, () => find.text('第 1 集').evaluate().isEmpty);
+    expect(find.text('没有未听单集'), findsNothing);
+    await tap(tester, find.text('下页'));
+    expect(find.text('第 2 集'), findsOneWidget);
+    await tap(tester, find.byTooltip('未听，标记为已听'));
+    await settle(tester, () => find.text('没有未听单集').evaluate().isNotEmpty);
+    await tap(tester, find.byTooltip('显示全部单集'));
+    await tap(tester, find.byTooltip('已听，标记为未听'));
+    await settle(
+      tester,
+      () => find.byTooltip('未听，标记为已听').evaluate().isNotEmpty,
+    );
+    await tap(tester, find.byTooltip('只看未听'));
+    expect(find.text('第 1 集'), findsOneWidget);
+    expect(find.text('下页'), findsNothing);
+    await stop(tester, app);
+  });
+
+  test('desktop devices with the same label restore distinct curves', () async {
+    final app = Workspace(Store.memory(), dir.path);
+    app.plugins = _Online(app.db, app.home, app.changed, (_) {}, app.log);
+    app.deck = _Deck(app.db, localFile, app.log);
+    addTearDown(app.db.close);
+    addTearDown(app.plugins.close);
+    const first = {'kind': 'usb', 'name': 'DAC', 'id': 'usb:first'};
+    const second = {'kind': 'usb', 'name': 'DAC', 'id': 'usb:second'};
+    await app.routeChanged(first);
+    await app.setEqualizerByDevice(true);
+    await app.setEqualizer(
+      Equalizer(on: true, gains: Equalizer.presets['bass']!),
+    );
+    final key = app.equalizerDevice;
+    await app.routeChanged(second);
+    expect(app.equalizerDevice, isNot(key));
+    await app.setEqualizer(const Equalizer());
+    await app.routeChanged(first);
+    expect(app.deck.equalizer.gains, Equalizer.presets['bass']);
+    await Future.wait([app.routeChanged(second), app.routeChanged(first)]);
+    expect(app.deck.equalizer.gains, Equalizer.presets['bass']);
+    await app.routeChanged(null);
+    expect(app.equalizerDevice, isNull);
+    expect(app.settings['equalizers'].toString(), isNot(contains('usb:first')));
+  });
+
+  testWidgets('mini appearance keeps an independent preset and lyric switch', (
+    tester,
+  ) async {
+    final app = await start(tester, const Size(360, 320));
+    app.mini = true;
+    app.settings['playerStyle'] = {'lyricScale': 1.4};
+    app.looks['small'] = (name: '留白', style: {'lyricScale': .9});
+    app.changed();
+    await tester.pumpAndSettle();
+    Future<void> choose(String label) async {
+      await tap(tester, find.byTooltip('迷你窗外观'));
+      // CheckedPopupMenuItem ignores events on the inner label.
+      await tap(
+        tester,
+        find.widgetWithText(CheckedPopupMenuItem<String>, label),
+      );
+    }
+
+    await choose('留白');
+    await settle(tester, () => app.miniPreset == 'small');
+    expect(app.miniLook.lyricScale, .9);
+    expect(app.playerLook.lyricScale, 1.4);
+    await choose('单行歌词');
+    await settle(tester, () => app.settings['miniLyrics'] == false);
+    expect(find.text('第一行歌词'), findsNothing);
+    await choose('实时频谱');
+    await settle(tester, () => app.settings['miniSpectrum'] == true);
+    expect(app.settings['spectrum'], isNot(true));
+    await choose('单行歌词');
+    await settle(tester, () => app.settings['miniLyrics'] == true);
+    expect(app.settings['miniSpectrum'], isTrue);
+    app.deck.position.value = const Duration(milliseconds: 2500);
+    await tester.pumpAndSettle();
+    expect(find.text('第二行歌词'), findsOneWidget);
+    app.looks.clear();
+    expect(app.miniLook.lyricScale, 1.4);
+    await stop(tester, app);
+  });
+
   testWidgets('glass pages keep labels and touch targets', (tester) async {
     final semantics = tester.ensureSemantics();
     final app = await start(tester, const Size(390, 844));
@@ -285,6 +514,31 @@ void main() {
     debugPrint(problems.join('\n\n'));
     expect(problems, isEmpty);
     semantics.dispose();
+    await stop(tester, app);
+  });
+
+  testWidgets('glass bars only sample a picture behind them', (tester) async {
+    final app = await start(tester, const Size(390, 844));
+    final frosted = find.byWidgetPredicate(
+      (widget) => widget is BackdropFilter && widget.enabled,
+    );
+    expect(find.byType(BackdropFilter), findsWidgets);
+    expect(frosted, findsNothing);
+    final picture = File('${dir.path}/background.png')
+      ..writeAsBytesSync(img.encodePng(img.Image(width: 40, height: 30)));
+    app.backdropImage = picture.path;
+    app.settings['backdrop'] = {'file': 'background.png', 'home': true};
+    app.changed();
+    await tester.pumpAndSettle();
+    expect(frosted, findsWidgets);
+    // The player still uses its own gradient when the home artwork is set.
+    expect(app.deck.current!.cover, isNull);
+    await tap(tester, find.text(app.deck.current!.title).last);
+    expect(frosted, findsNothing);
+    app.settings['playerStyle'] = {'backdrop': 'custom'};
+    app.changed();
+    await tester.pumpAndSettle();
+    expect(frosted, findsWidgets);
     await stop(tester, app);
   });
 
@@ -569,7 +823,15 @@ void main() {
         );
         await tester.pump();
       }
-      await tester.pumpAndSettle();
+      // The platform callback precedes the asynchronous file check and the
+      // last indeterminate progress frame. Let real IO finish as well.
+      await settle(
+        tester,
+        () =>
+            calls.contains('clipFinish') &&
+            find.text('分享').evaluate().isNotEmpty &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty,
+      );
       expect(started, {
         'path': app.deck.current!.path,
         'out': started!['out'],
@@ -585,8 +847,19 @@ void main() {
       expect(calls, isNot(contains('clipCancel')));
       await reach(tester, find.text('分享'), find.byType(ListView).last);
       await tap(tester, find.text('保存'));
-      await settle(tester, () => picker.saved != null);
-      expect(picker.saved, [0, 0, 0, 24]);
+      await settle(
+        tester,
+        () =>
+            picker.saved != null ||
+            (picker.destination?.existsSync() ?? false) &&
+                picker.destination!.lengthSync() > 0,
+      );
+      expect(picker.saved ?? picker.destination!.readAsBytesSync(), [
+        0,
+        0,
+        0,
+        24,
+      ]);
       await stop(tester, app);
     });
 
@@ -737,7 +1010,7 @@ void main() {
           null,
         ),
       );
-      final app = await start(tester, const Size(1280, 720));
+      final app = await start(tester, const Size(1280, 720), desktop: true);
       final tracks = List.of(app.deck.tracks);
       await tester.runAsync(() => app.setMini(true));
       tester.view.physicalSize = size;

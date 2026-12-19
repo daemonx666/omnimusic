@@ -8,6 +8,23 @@ extension Looks on Workspace {
   };
   PlayerLook get playerLook => PlayerLook.resolve(skin, playerStyle);
 
+  // Presets live in the same library as the player. A removed preset falls
+  // back to the current player, including any per-skin adjustments.
+  String get miniPreset {
+    final id = settings['miniPreset'];
+    return id is String &&
+            (id == 'skin' || id == 'cover' || looks.containsKey(id))
+        ? id
+        : 'player';
+  }
+
+  PlayerLook get miniLook => switch (miniPreset) {
+    'skin' => PlayerLook.resolve(skin),
+    'cover' => PlayerLook.resolve(skin, {'backdrop': 'cover'}),
+    'player' => playerLook,
+    final id => PlayerLook.resolve(skin, looks[id]?.style),
+  };
+
   /// Changes one choice. Null returns that field to the skin's default.
   Future<void> styleOption(String key, Object? value) async {
     final next = playerStyle;

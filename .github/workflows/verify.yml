@@ -38,6 +38,9 @@ jobs:
       - run: flutter test --no-pub --reporter expanded
       - if: runner.os == 'Linux'
         run: python3 -B -m unittest -q tool.test_android_playback_check
+      - name: Check plugin market and generated catalog
+        if: runner.os == 'Linux'
+        run: node --test market/market.test.cjs
       - if: runner.os == 'macOS'
         run: python3 -B tool/check_plugin_bridge.py build/native_assets/macos/libomni_js.dylib
       - if: runner.os == 'Windows'

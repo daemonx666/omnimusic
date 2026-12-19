@@ -41,6 +41,9 @@ class LibraryBackup {
     'appUpdates',
     'listOrder',
     'playerStyle',
+    'miniPreset',
+    'miniLyrics',
+    'miniSpectrum',
     'backdrop',
     'spectrum',
     'crossfade',
@@ -278,7 +281,11 @@ class LibraryBackup {
       need(
         portableSettings.contains(e.key) &&
             switch (e.key) {
-              'language' || 'theme' || 'quality' || 'template' => text(value),
+              'language' ||
+              'theme' ||
+              'quality' ||
+              'template' ||
+              'miniPreset' => text(value),
               'cacheMB' => value is int && value >= 0 && value <= 1 << 20,
               'parallel' => value is int && value > 0 && value <= 16,
               'fadeSeconds' => value is int && value >= 0 && value <= 600,

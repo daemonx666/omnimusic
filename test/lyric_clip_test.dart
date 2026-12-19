@@ -50,6 +50,18 @@ void main() {
     expect(sung(timed, 500).fraction, 0);
   });
 
+  test('CUE shifts only source audio and preserves the preview duration', () {
+    final preview = ClipRange.of(lines, 0, 2, 350, 18000)!;
+    final source = preview.inFile(120000);
+    expect(preview.start, 10050);
+    expect(preview.end, 18000);
+    expect(source.start, 130050);
+    expect(source.end, 138000);
+    expect(source.length, preview.length);
+    expect(preview.inFile(0).start, preview.start);
+    expect(() => preview.inFile(-1), throwsRangeError);
+  });
+
   test('lines without usable word times are lit as a whole', () {
     expect(sung(const Lyric(1000, '整句'), 999).full, 0);
     expect(sung(const Lyric(1000, '整句'), 1000).full, 2);

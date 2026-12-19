@@ -27,6 +27,7 @@ import '../core/library/scanner.dart';
 import '../core/library/tag_edit.dart';
 import '../core/library/aggregate.dart';
 import '../core/library/backup.dart';
+import '../core/library/clip_encoder.dart';
 import '../core/library/collection.dart';
 import '../core/library/health.dart';
 import '../core/library/lyrics.dart';
@@ -99,6 +100,9 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
   final focus = FocusNode();
   final history = <Place>[(page: 0, name: null, id: null)];
   int cursor = 0, group = 0, sort = 0;
+  SmartRule? libraryFilter;
+  Object? filterRevision;
+  List<Song> filteredSongs = const [];
   Place get place => history[cursor];
   int get page => place.page;
   Mix? get mix => a.journal.playlists[place.id];
@@ -470,6 +474,7 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
     double radius = 0,
     EdgeInsetsGeometry margin = EdgeInsets.zero,
     bool edge = true,
+    bool? overPicture,
   }) {
     final skin = a.skin, shape = BorderRadius.circular(radius);
     final border = edge
@@ -497,9 +502,16 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
       child: child,
     );
     if (skin.blur > 0) {
+      // The bars sit outside the scrolling content. Solid colours and the
+      // ambient gradient are already diffuse, so no backdrop pass is needed.
+      final frost =
+          overPicture ??
+          (skin.background != null ||
+              a.backdropImage != null && a.backdrop.home);
       box = ClipRRect(
         borderRadius: shape,
         child: BackdropFilter(
+          enabled: frost,
           filter: ui.ImageFilter.blur(sigmaX: skin.blur, sigmaY: skin.blur),
           child: box,
         ),
@@ -768,6 +780,8 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     if (!identical(_libraryVersion, a.libraryVersion)) {
       _libraryVersion = a.libraryVersion;
+      filterRevision = null;
+      filteredSongs = const [];
       localPhrase = null;
       localHits = const [];
       dailyKey = null;

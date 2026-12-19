@@ -11,9 +11,13 @@
 #pragma comment(lib, "shlwapi.lib")
 #include <systemmediatransportcontrolsinterop.h>
 #include <winrt/Windows.Media.h>
+#include <winrt/Windows.Media.Devices.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <initguid.h>
+#include <mmdeviceapi.h>
+#include <functiondiscoverykeys_devpkey.h>
 
 namespace {
 using Value = flutter::EncodableValue;
@@ -22,12 +26,53 @@ using Channel = flutter::MethodChannel<Value>;
 std::unique_ptr<Channel> platform_channel;
 winrt::Windows::Media::SystemMediaTransportControls controls{nullptr};
 winrt::event_token button_token{};
+winrt::event_token render_token{};
+bool watching_render = false;
 HWND lyrics_window = nullptr;
 std::wstring lyric, translation;
 bool mini_window = false;
 WINDOWPLACEMENT full_placement{};
 constexpr UINT kMediaCommand = WM_APP + 101;
 constexpr UINT kCoverReady = WM_APP + 102;
+constexpr UINT kOutputChanged = WM_APP + 103;
+
+// Query the active endpoint rather than guessing from all attached devices.
+// The callback can arrive on a system thread. COM and Flutter work stay on
+// the window thread, where the apartment is already initialized.
+Value OutputRoute() {
+  winrt::com_ptr<IMMDeviceEnumerator> enumerator;
+  winrt::com_ptr<IMMDevice> endpoint;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
+                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(enumerator.put()))) ||
+      FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, endpoint.put()))) {
+    return Value();
+  }
+  LPWSTR raw_id = nullptr;
+  if (FAILED(endpoint->GetId(&raw_id))) return Value();
+  const std::wstring id(raw_id);
+  CoTaskMemFree(raw_id);
+  std::wstring name;
+  std::string kind = "output";
+  winrt::com_ptr<IPropertyStore> properties;
+  if (SUCCEEDED(endpoint->OpenPropertyStore(STGM_READ, properties.put()))) {
+    PROPVARIANT value{};
+    if (SUCCEEDED(properties->GetValue(PKEY_Device_FriendlyName, &value)) &&
+        value.vt == VT_LPWSTR && value.pwszVal) name = value.pwszVal;
+    PropVariantClear(&value);
+    if (SUCCEEDED(properties->GetValue(PKEY_AudioEndpoint_FormFactor, &value)) &&
+        value.vt == VT_UI4) {
+      switch (value.ulVal) {
+        case Headphones: case Headset: kind = "headphones"; break;
+        case Speakers: kind = "speaker"; break;
+        case DigitalAudioDisplayDevice: kind = "display"; break;
+      }
+    }
+    PropVariantClear(&value);
+  }
+  return Value(Map{{Value("name"), Value(winrt::to_string(name))},
+                   {Value("kind"), Value(kind)},
+                   {Value("id"), Value("windows:" + winrt::to_string(id))}});
+}
 using Cover = winrt::Windows::Storage::Streams::RandomAccessStreamReference;
 std::wstring current_cover;
 uint64_t cover_generation = 0;
@@ -222,6 +267,14 @@ bool FlutterWindow::OnCreate() {
       "omni/platform", &flutter::StandardMethodCodec::GetInstance());
   HWND host = GetHandle();
   try {
+    using winrt::Windows::Media::Devices::MediaDevice;
+    render_token = MediaDevice::DefaultAudioRenderDeviceChanged(
+        [host](auto const&, auto const&) { PostMessage(host, kOutputChanged, 0, 0); });
+    watching_render = true;
+  } catch (const winrt::hresult_error&) {
+    // The initial method call can still read the current endpoint.
+  }
+  try {
     auto factory = winrt::get_activation_factory<winrt::Windows::Media::SystemMediaTransportControls,
       ISystemMediaTransportControlsInterop>();
     winrt::check_hresult(factory->GetForWindow(host, winrt::guid_of<winrt::Windows::Media::SystemMediaTransportControls>(),
@@ -233,6 +286,9 @@ bool FlutterWindow::OnCreate() {
     });
   } catch (const winrt::hresult_error&) { controls = nullptr; }
   platform_channel->SetMethodCallHandler([host](const auto& call, auto result) {
+    if (call.method_name() == "outputRoute") {
+      result->Success(OutputRoute()); return;
+    }
     if (call.method_name() == "space") {
       const auto path = call.arguments() ? std::get_if<std::string>(call.arguments()) : nullptr;
       ULARGE_INTEGER available{};
@@ -287,6 +343,10 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (watching_render) {
+    winrt::Windows::Media::Devices::MediaDevice::DefaultAudioRenderDeviceChanged(render_token);
+    watching_render = false;
+  }
   if (controls) { controls.ButtonPressed(button_token); controls.IsEnabled(false); controls = nullptr; }
   if (lyrics_window) { DestroyWindow(lyrics_window); lyrics_window = nullptr; }
   platform_channel.reset();
@@ -311,6 +371,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  if (message == kOutputChanged && platform_channel) {
+    platform_channel->InvokeMethod("outputRoute", std::make_unique<Value>(OutputRoute()));
+    return 0;
+  }
   if (message == kCoverReady) {
     std::unique_ptr<CoverResult> ready(reinterpret_cast<CoverResult*>(lparam));
     if (controls && ready && ready->generation == cover_generation) {

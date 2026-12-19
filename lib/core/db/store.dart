@@ -365,6 +365,23 @@ class Song {
   }
 
   String get searchInitials => _letters ?? meta['initials']?.toString() ?? '';
+
+  /// Browsing facets touches every row. Do not pin all the decoded maps in
+  /// memory just because the user opened a filter once.
+  ({List<String> genres, int? year}) get libraryTags {
+    final raw = _metadata;
+    final fields = raw is String ? jsonDecode(raw) as Json : raw as Json;
+    final values = fields['genres'], year = fields['year'];
+    return (
+      genres: [
+        if (values is List)
+          for (final g in values)
+            if (g is String && g.trim().isNotEmpty) g.trim(),
+      ],
+      year: year is int && year > 0 ? year : null,
+    );
+  }
+
   Song._indexed(Json row, String Function(String) intern, String encoded)
     : key = row['key'],
       title = row['title'],

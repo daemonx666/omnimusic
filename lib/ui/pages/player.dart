@@ -136,134 +136,153 @@ extension _Player on _Shell {
     return ext.isEmpty ? null : ext.toUpperCase();
   }
 
+  Spectrum? _waveformFor(Song song) {
+    if (a.spectrum.showing(song)) return a.spectrum.current.value;
+    // show() clears the previous result. Defer it until dependent widgets
+    // have finished building so they never render another track's waveform.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          d.current?.key == song.key &&
+          a.settings['waveform'] == true) {
+        a.spectrum.show(song);
+      }
+    });
+    return null;
+  }
+
   Widget timeline({
     OmniColors? colors,
     ValueChanged<bool>? onScrub,
     bool waveform = false,
     bool stacked = false,
-  }) => ListenableBuilder(
-    listenable: Listenable.merge([d.position, d.length, a.spectrum.current]),
-    builder: (_, _) {
-      final end = d.length.value.inMilliseconds,
-          ms = d.position.value.inMilliseconds;
-      final song = d.current;
-      final shape =
-          waveform &&
-              song != null &&
-              a.settings['waveform'] == true &&
-              SpectrumAnalyzer.supports(song)
-          ? (a..spectrum.show(song)).spectrum.current.value
-          : null;
-      final palette = colors ?? c;
-      final bar = shape != null && end > 0
-          ? _Waveform(
-              spectrum: shape,
-              position: ms,
-              length: end,
-              loop: d.loop?.key == song!.key ? d.loop : null,
-              played: palette.primary,
-              rest: palette.text.withValues(alpha: .28),
-              label: t('播放进度', 'Playback position'),
-              onScrub: onScrub,
-              glow: a.skin.glow,
-              onSeek: (v) => d.seek(Duration(milliseconds: v)),
-            )
-          : SizedBox(
-              height: 20,
-              child: SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  trackHeight: 3,
-                  thumbShape: const RoundSliderThumbShape(
-                    enabledThumbRadius: 5,
+  }) => RepaintBoundary(
+    child: ListenableBuilder(
+      listenable: Listenable.merge([d.position, d.length, a.spectrum.current]),
+      builder: (context, _) {
+        final end = d.length.value.inMilliseconds,
+            ms = d.position.value.inMilliseconds;
+        final song = d.current;
+        final shape =
+            waveform &&
+                TickerMode.valuesOf(context).enabled &&
+                song != null &&
+                a.settings['waveform'] == true &&
+                SpectrumAnalyzer.supports(song)
+            ? _waveformFor(song)
+            : null;
+        final palette = colors ?? c;
+        final bar = shape != null && end > 0
+            ? _Waveform(
+                spectrum: shape,
+                position: ms,
+                length: end,
+                loop: d.loop?.key == song!.key ? d.loop : null,
+                played: palette.primary,
+                rest: palette.text.withValues(alpha: .28),
+                label: t('播放进度', 'Playback position'),
+                onScrub: onScrub,
+                glow: a.skin.glow,
+                onSeek: (v) => d.seek(Duration(milliseconds: v)),
+              )
+            : SizedBox(
+                height: 20,
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape: const RoundSliderThumbShape(
+                      enabledThumbRadius: 5,
+                    ),
+                    overlayShape: const RoundSliderOverlayShape(
+                      overlayRadius: 12,
+                    ),
                   ),
-                  overlayShape: const RoundSliderOverlayShape(
-                    overlayRadius: 12,
+                  child: Slider(
+                    value: ms.clamp(0, math.max(0, end)).toDouble(),
+                    max: math.max(end, 1).toDouble(),
+                    activeColor: colors?.primary,
+                    inactiveColor: colors?.text.withValues(alpha: .28),
+                    onChangeStart: onScrub == null
+                        ? null
+                        : (_) => onScrub(true),
+                    onChanged: end == 0
+                        ? null
+                        : (v) => d.position.value = Duration(
+                            milliseconds: v.round(),
+                          ),
+                    onChangeEnd: (v) async {
+                      try {
+                        await d.seek(Duration(milliseconds: v.round()));
+                      } finally {
+                        onScrub?.call(false);
+                      }
+                    },
                   ),
                 ),
-                child: Slider(
-                  value: ms.clamp(0, math.max(0, end)).toDouble(),
-                  max: math.max(end, 1).toDouble(),
-                  activeColor: colors?.primary,
-                  inactiveColor: colors?.text.withValues(alpha: .28),
-                  onChangeStart: onScrub == null ? null : (_) => onScrub(true),
-                  onChanged: end == 0
-                      ? null
-                      : (v) => d.position.value = Duration(
-                          milliseconds: v.round(),
-                        ),
-                  onChangeEnd: (v) async {
-                    try {
-                      await d.seek(Duration(milliseconds: v.round()));
-                    } finally {
-                      onScrub?.call(false);
-                    }
-                  },
-                ),
-              ),
-            );
-      final now = text(timeLabel(ms), size: 11, color: palette.textSecondary);
-      if (!stacked) {
-        return Row(
-          children: [
-            now,
-            Expanded(child: bar),
-            text(timeLabel(end), size: 11, color: palette.textSecondary),
-          ],
-        );
-      }
-      // The bar spans the width, with the times and format below it.
-      final badge = song == null ? null : formatLabel(song);
-      final left = math.max(0, end - ms);
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          bar,
-          const SizedBox(height: 4),
-          Row(
+              );
+        final now = text(timeLabel(ms), size: 11, color: palette.textSecondary);
+        if (!stacked) {
+          return Row(
             children: [
               now,
-              Expanded(
-                child: badge == null
-                    ? const SizedBox.shrink()
-                    : Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
-                              color: palette.primary.withValues(alpha: .5),
+              Expanded(child: bar),
+              text(timeLabel(end), size: 11, color: palette.textSecondary),
+            ],
+          );
+        }
+        // The bar spans the width, with the times and format below it.
+        final badge = song == null ? null : formatLabel(song);
+        final left = math.max(0, end - ms);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            bar,
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                now,
+                Expanded(
+                  child: badge == null
+                      ? const SizedBox.shrink()
+                      : Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
                             ),
-                          ),
-                          child: Text(
-                            badge,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10,
-                              letterSpacing: .6,
-                              fontWeight: FontWeight.w600,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                              color: palette.primary,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: palette.primary.withValues(alpha: .5),
+                              ),
+                            ),
+                            child: Text(
+                              badge,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10,
+                                letterSpacing: .6,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                                color: palette.primary,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-              ),
-              text(
-                end == 0 ? timeLabel(0) : '-${timeLabel(left)}',
-                size: 11,
-                color: palette.textSecondary,
-              ),
-            ],
-          ),
-        ],
-      );
-    },
+                ),
+                text(
+                  end == 0 ? timeLabel(0) : '-${timeLabel(left)}',
+                  size: 11,
+                  color: palette.textSecondary,
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    ),
   );
   Widget playerBar() {
     final s = d.current, phone = mobile;
@@ -733,6 +752,7 @@ extension _Player on _Shell {
                           // whole cover, not just the strip.
                           child: ClipRect(
                             child: BackdropFilter(
+                              enabled: song.cover != null,
                               filter: ui.ImageFilter.blur(
                                 sigmaX: 16,
                                 sigmaY: 16,
@@ -940,6 +960,7 @@ extension _Player on _Shell {
                         constraints: const BoxConstraints(maxWidth: 460),
                         child: panel(
                           radius: 40,
+                          overPicture: a.pictureFor(look, song) != null,
                           child: Padding(
                             padding: const EdgeInsets.symmetric(vertical: 6),
                             child: Center(

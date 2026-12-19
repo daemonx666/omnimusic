@@ -348,6 +348,117 @@ void main() {
     );
   });
 
+  test(
+    'podcast playback is local, reversible and filtered before pagination',
+    () async {
+      final feed = await sources.connect(
+        'RSS',
+        ServerKind.rss,
+        Connection('${fixture.base}/feed'),
+      );
+      final episodes = (await sources.list(feed.id)).tracks;
+      final first = episodes.first;
+      expect(sources.played(first), isFalse);
+      var changes = 0;
+      sources.onEpisodeChange = () => changes++;
+      await sources.markPlayed(first, true);
+      await sources.markPlayed(first, true);
+      expect(changes, 1);
+      final stored = await db.records('playedEpisodes');
+      expect(stored.keys, [first.key]);
+      expect(jsonEncode(stored), isNot(contains('feed-secret')));
+      final restarted = PersonalSources(db, SourceHealth(), vault: vault);
+      addTearDown(restarted.close);
+      await restarted.init();
+      expect(restarted.played(first), isTrue);
+      final unplayed = await restarted.list(
+        feed.id,
+        unplayedOnly: true,
+        limit: 1,
+      );
+      expect(unplayed.tracks.single.key, episodes.last.key);
+      expect(unplayed.more, isFalse);
+      await restarted.markPlayed(first, false);
+      expect(restarted.played(first), isFalse);
+      await Future.wait([
+        restarted.markPlayed(first, true),
+        restarted.markPlayed(first, false),
+      ]);
+      expect(await db.records('playedEpisodes'), isEmpty);
+      await expectLater(
+        restarted.markPlayed(Song('l:not-a-podcast', 'Music'), true),
+        throwsStateError,
+      );
+      await restarted.markPlayed(first, true);
+      await restarted.remove(feed.id);
+      expect(await db.records('playedEpisodes'), isEmpty);
+    },
+  );
+
+  test(
+    'temporary clip audio neither enters the library nor persists a task',
+    () async {
+      final server = await subsonic();
+      final song = (await sources.list(server.id)).tracks.single;
+      final manager = downloads(
+        imported: (_, _) async => fail('unexpected import'),
+      );
+      sources.onDisable = manager.revoke;
+      addTearDown(manager.close);
+      final scratch = await home.createTemp('clip-');
+      var last = 0;
+      final permission = manager.clipPermission(song);
+      final file = await manager.clipAudio(
+        song,
+        scratch,
+        cancelled: () => false,
+        onProgress: (received, total) => last = received,
+      );
+      expect(last, fixture.audio.length);
+      expect(await file.readAsBytes(), fixture.audio);
+      expect(file.parent.path, scratch.path);
+      expect(manager.jobs, isEmpty);
+      expect(await db.records('downloads'), isEmpty);
+      expect(await db.library(), isEmpty);
+      expect(permission(), isTrue);
+      await sources.enable(server.id, false);
+      await sources.enable(server.id, true);
+      expect(permission(), isFalse);
+      await expectLater(
+        manager.clipAudio(song, scratch, cancelled: () => true),
+        throwsStateError,
+      );
+    },
+  );
+
+  test('revoking a source interrupts a pending clip download', () async {
+    final server = await subsonic();
+    final song = (await sources.list(server.id)).tracks.single;
+    final manager = downloads();
+    sources.onDisable = manager.revoke;
+    addTearDown(manager.close);
+    final hold = fixture.holdAudio = Completer<void>();
+    final started = Completer<void>();
+    final task = manager.clipAudio(
+      song,
+      home,
+      cancelled: () => false,
+      onProgress: (bytes, _) {
+        if (bytes > 0 && !started.isCompleted) started.complete();
+      },
+    );
+    final failed = expectLater(task, throwsA(anything));
+    try {
+      await started.future.timeout(const Duration(seconds: 8));
+      await sources.enable(server.id, false);
+      await failed.timeout(const Duration(seconds: 8));
+    } finally {
+      hold.complete();
+    }
+    expect(await db.records('downloads'), isEmpty);
+    expect(await db.library(), isEmpty);
+  });
+
   test('RSS same-path query variants remain distinct and resolve again after restart', () async {
     final server = await sources.connect(
       'RSS',

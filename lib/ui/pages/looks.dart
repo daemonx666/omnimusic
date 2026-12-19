@@ -27,32 +27,51 @@ class _Ambient extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (_, box) {
       final w = box.maxWidth, h = box.maxHeight;
-      Widget glow(double size, Color color, double opacity) => Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: color.withValues(alpha: opacity),
-        ),
-      );
+      // The two diffuse lights used to blur a screen-sized intermediate
+      // texture. Paint their falloff directly, including on software GPUs.
+      if (box.biggest.isEmpty) return ColoredBox(color: ground);
+      Widget light(
+        double x,
+        double y,
+        double radius,
+        Color tint,
+        double alpha, {
+        Widget? child,
+      }) {
+        final spread = math.min(180.0, radius);
+        final extent = radius + spread;
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: Alignment(x * 2 / w - 1, y * 2 / h - 1),
+              radius: extent / math.min(w, h),
+              colors: [
+                for (final strength in [1.0, .92, .44, .08, 0.0])
+                  tint.withValues(alpha: strength * alpha),
+              ],
+              stops: [
+                0,
+                (radius - spread * .72) / extent,
+                radius / extent,
+                (radius + spread * .72) / extent,
+                1,
+              ],
+            ),
+          ),
+          child: child,
+        );
+      }
+
       return ColoredBox(
         color: ground,
-        child: ImageFiltered(
-          imageFilter: ui.ImageFilter.blur(sigmaX: 90, sigmaY: 90),
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Positioned(
-                left: -w * .25,
-                top: -h * .12,
-                child: glow(w * .9, first, .26),
-              ),
-              Positioned(
-                right: -w * .3,
-                top: h * .35,
-                child: glow(w * .8, second, .16),
-              ),
-            ],
+        child: SizedBox.expand(
+          child: light(
+            w * .2,
+            -h * .12 + w * .45,
+            w * .45,
+            first,
+            .26,
+            child: light(w * .9, h * .35 + w * .4, w * .4, second, .16),
           ),
         ),
       );

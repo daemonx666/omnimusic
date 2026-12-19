@@ -37,6 +37,8 @@ class MainFlutterWindow: NSWindow {
   private static let miniMinimum = NSSize(width: 300, height: 180)
   private static let fullMinimum = NSSize(width: 800, height: 540)
   private var channel: FlutterMethodChannel?
+  private let audioOutput = AudioOutput()
+  private let clipEncoder = LyricClipEncoder()
   private var fullFrame: NSRect?
   private var isMini = false
   private var miniReport: DispatchWorkItem?
@@ -54,10 +56,33 @@ class MainFlutterWindow: NSWindow {
     RegisterGeneratedPlugins(registry: controller)
     let channel = FlutterMethodChannel(name: "omni/platform", binaryMessenger: controller.engine.binaryMessenger)
     self.channel = channel
+    audioOutput.onChange = { [weak self] route in
+      self?.channel?.invokeMethod("outputRoute", arguments: route)
+    }
     for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(miniFrameChanged), name: name, object: self)
     }
     channel.setMethodCallHandler { [weak self] call, result in
+      if call.method == "outputRoute" {
+        result(self?.audioOutput.current())
+        return
+      }
+      if ["clipStart", "clipFrame", "clipFinish", "clipCancel"].contains(call.method) {
+        guard let encoder = self?.clipEncoder else {
+          result(FlutterError(code: "clip", message: "Window unavailable", details: nil))
+          return
+        }
+        encoder.handle(call.method, arguments: call.arguments as? [String: Any],
+                       pixels: (call.arguments as? FlutterStandardTypedData)?.data) { reply in
+          switch reply {
+          case .success(let path): result(path)
+          case .failure(let error):
+            let message = (error as? LyricClipEncoder.Failure) == .audio ? "Audio format" : "Clip encoding failed"
+            result(FlutterError(code: "clip", message: message, details: nil))
+          }
+        }
+        return
+      }
       if call.method == "pickDirectory" {
         guard let self = self else { result(FlutterError(code: "folder", message: "Window unavailable", details: nil)); return }
         guard !self.pickingDirectory else { result(FlutterError(code: "folder", message: "Folder picker already open", details: nil)); return }

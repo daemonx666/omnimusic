@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:math';
 
 import '../db/store.dart';
+import 'sylt.dart' show syncedLyricsPrefix;
 
 class Lyric {
   final int ms;
@@ -26,6 +28,28 @@ class Lyric {
   }
 
   static List<Lyric> parse(Json raw) {
+    final embedded = raw['lrc'];
+    if (embedded is String &&
+        embedded.startsWith(syncedLyricsPrefix) &&
+        (raw['lines'] is! List || (raw['lines'] as List).isEmpty)) {
+      try {
+        if (embedded.length > 2097152) return const [];
+        final decoded = jsonDecode(
+          embedded.substring(syncedLyricsPrefix.length),
+        );
+        if (decoded is Map<String, dynamic> && decoded['lines'] is List) {
+          return parse({
+            'lines': decoded['lines'],
+            'translation': raw['translation'] ?? '',
+          });
+        }
+      } on FormatException {
+        return const [];
+      } on TypeError {
+        return const [];
+      }
+      return const [];
+    }
     if (raw['lines'] is List && (raw['lines'] as List).isNotEmpty) {
       final translations = _texts(raw['translation'] ?? '');
       final result = <Lyric>[];

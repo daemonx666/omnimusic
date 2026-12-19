@@ -58,29 +58,26 @@ class SmartRule {
     return end <= 0 ? null : path.replaceAll(r'\', '/').substring(0, end);
   }
 
-  static List<String> genresOf(Song s) => [
-    for (final g in (s.meta['genres'] as List?) ?? const [])
-      if (g is String && g.trim().isNotEmpty) g.trim(),
-  ];
+  static List<String> genresOf(Song s) => s.libraryTags.genres;
 
-  static int? yearOf(Song s) => switch (s.meta['year']) {
-    final int y when y > 0 => y,
-    _ => null,
-  };
+  static int? yearOf(Song s) => s.libraryTags.year;
 
-  bool _fits(Song s) {
-    if (genre.isNotEmpty &&
-        !genresOf(s).any((g) => normalize(g) == normalize(genre))) {
-      return false;
-    }
-    if (yearFrom > 0 || yearTo > 0) {
-      final year = yearOf(s);
-      if (year == null ||
-          yearFrom > 0 && year < yearFrom ||
-          yearTo > 0 && year > yearTo) {
-        return false;
-      }
-    }
+  bool get hasFilters =>
+      artist.isNotEmpty ||
+      genre.isNotEmpty ||
+      folder.isNotEmpty ||
+      liked ||
+      days > 0 ||
+      minPlays > 0 ||
+      yearFrom > 0 ||
+      yearTo > 0;
+
+  bool get validYears =>
+      (yearFrom == 0 || yearFrom >= 1000 && yearFrom <= 9999) &&
+      (yearTo == 0 || yearTo >= 1000 && yearTo <= 9999) &&
+      (yearFrom == 0 || yearTo == 0 || yearFrom <= yearTo);
+
+  bool _fits(Song s, String genreKey) {
     if (folder.isNotEmpty) {
       final at = folderOf(s);
       // The folder and everything below it.
@@ -88,7 +85,14 @@ class SmartRule {
         return false;
       }
     }
-    return true;
+    if (genre.isEmpty && yearFrom == 0 && yearTo == 0) return true;
+    final tags = s.libraryTags;
+    if (genre.isNotEmpty && !tags.genres.any((g) => normalize(g) == genreKey)) {
+      return false;
+    }
+    if (yearFrom == 0 && yearTo == 0) return true;
+    final year = tags.year;
+    return year != null && year >= yearFrom && (yearTo == 0 || year <= yearTo);
   }
 
   List<Song> select(
@@ -96,20 +100,21 @@ class SmartRule {
     Set<String> likes,
     Map<String, int> plays, {
     int? today,
+    bool rankByPlays = true,
   }) {
     final earliest = (today ?? now()) - days * Duration.millisecondsPerDay;
-    final match = normalize(artist);
+    final match = normalize(artist), genreKey = normalize(genre);
     final chosen = songs
         .where(
           (s) =>
               (!liked || likes.contains(s.key)) &&
               (match.isEmpty || normalize(s.artist).contains(match)) &&
               (days == 0 || s.added >= earliest) &&
-              _fits(s) &&
-              (plays[s.key] ?? 0) >= minPlays,
+              (plays[s.key] ?? 0) >= minPlays &&
+              _fits(s, genreKey),
         )
         .toList();
-    if (minPlays > 0) {
+    if (rankByPlays && minPlays > 0) {
       chosen.sort((a, b) => (plays[b.key] ?? 0).compareTo(plays[a.key] ?? 0));
     }
     return chosen;
@@ -217,7 +222,10 @@ class CollectionTools {
   }
 
   Future<void> saveRule(String id, SmartRule rule) async {
-    if (rule.name.trim().isEmpty || rule.days < 0 || rule.minPlays < 0) {
+    if (rule.name.trim().isEmpty ||
+        rule.days < 0 ||
+        rule.minPlays < 0 ||
+        !rule.validYears) {
       throw const FormatException('Invalid rule');
     }
     await db.put('smart', id, rule.data);

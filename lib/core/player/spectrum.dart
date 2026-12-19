@@ -134,6 +134,17 @@ class SpectrumAnalyzer {
   int _request = 0;
   void Function()? _stop;
   Future<void> _tail = Future.value();
+  bool _visible = true;
+  bool showing(Song song) => _visible && _key == song.key;
+
+  /// The decoder and derived waveform are unnecessary behind the lock screen.
+  /// On resume, visible widgets request their current track again. Restarting
+  /// a remembered request here could decode an old track behind another page.
+  void setVisible(bool visible) {
+    if (_visible == visible) return;
+    _visible = visible;
+    if (!visible) clear();
+  }
 
   static bool supports(Song song) =>
       song.path != null &&
@@ -143,6 +154,7 @@ class SpectrumAnalyzer {
 
   /// Safe to call on every build. Work starts only when the track changes.
   void show(Song song) {
+    if (!_visible) return;
     if (_key == song.key) return;
     _key = song.key;
     current.value = null;

@@ -9,7 +9,7 @@
 
 安全存储使用平台钥匙串或凭据管理器。Android 默认安全存储数据排除自动备份与设备迁移，普通应用数据仍遵循系统备份策略；自定义安全存储命名空间需要相应调整排除规则。迁移设备后需要重新输入凭据。
 
-Android 当前锁定 file_picker 10.3.10。Flutter 构建日志提示该依赖仍使用 Kotlin Gradle 插件。当前工具链能生成三种 ARM64 包。后续更新 Flutter 或 Android Gradle Plugin 时需要复核此依赖与内置 Kotlin 的兼容性，回归目录授权、文件导入和导出。
+Android 当前锁定 file_picker 10.3.10。Flutter 构建日志提示 file_picker 和 share_plus 仍使用 Kotlin Gradle 插件。当前工具链能生成三种 ARM64 包。后续更新 Flutter 或 Android Gradle Plugin 时需要复核此依赖与内置 Kotlin 的兼容性，回归目录授权、文件导入和导出。
 
 [GitHub Actions](https://github.com/daemonx666/omnimusic/actions/workflows/verify.yml) 在推送和拉取请求时检查 macOS、iOS 无签名、Windows 和 Android 构建。Windows 在安装 Flutter 前检查 unzip 是否可用。[首次云端构建](https://github.com/daemonx666/omnimusic/actions/runs/49064143964/job/150922406825)已生成 macOS Release 和 iOS 无签名 Release。iOS 限制应用接入外部脚本，原生构建钩子仍包含 QuickJS，需在签名应用中复核运行行为。正式发布还需要平台签名、许可及真实设备验收。
 
@@ -18,6 +18,46 @@ Android 当前锁定 file_picker 10.3.10。Flutter 构建日志提示该依赖�
 默认 iOS 配置保留手动输入 IPv4 的路径。若 Apple 已向此 App ID 授予组播能力，请在具备该权限的签名配置中将 Code Signing Entitlements 设为 `Runner/RunnerMulticast.entitlements`。只有描述文件实际允许时才能使用该配置。应用会在开启局域网时尝试发现设备，系统拒绝多播或广播不影响手动定向连接。对受保护目录的书签采用显式开启和释放访问权的方式，避免解析时重复持有。
 
 首轮 Apple 原生构建还需要 CocoaPods 依赖中音频库的 libmpv 归档。应在允许访问上游包源的环境完成并保留校验结果。此次在已安装的 macOS 命令行工具 SDK 单独验证了书签解析选项名和类型，也对两个 Runner 的 Swift 源文件做了语法解析。在本机复现完整构建仍需可用的 Xcode 许可和对应系统 SDK。
+
+### Android ARM64 测试包
+
+在 macOS 的项目根目录复现优化构建。使用已配置的 Android SDK 和本机调试密钥。分离的 Dart 符号文件应与每次构建的 APK 和 SHA-256 一起保留，避免同名文件被后续构建替换。符号文件仅用于本地诊断。
+
+```bash
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+OUT="$PWD/build/app/outputs/flutter-apk"
+BT="$ANDROID_HOME/build-tools/36.0.0"
+BUILD_ID="OmniMusic-arm64-qa-$(date +%Y%m%d%H%M%S)"
+SYMBOLS="$OUT/symbols/$BUILD_ID"
+mkdir -p "$SYMBOLS" || exit 1
+env -u OMNI_KEYSTORE -u OMNI_STORE_PASSWORD -u OMNI_KEY_ALIAS -u OMNI_KEY_PASSWORD flutter build apk --no-pub --release --target=lib/main.dart --target-platform android-arm64 --split-per-abi --split-debug-info="$SYMBOLS" || exit 1
+"$BT/zipalign" -c -P 16 4 "$OUT/app-arm64-v8a-release.apk" || exit 1
+"$BT/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey --v4-signing-enabled false --out "$OUT/$BUILD_ID.apk" "$OUT/app-arm64-v8a-release.apk" || exit 1
+"$BT/apksigner" verify --verbose "$OUT/$BUILD_ID.apk" || exit 1
+"$BT/zipalign" -c -P 16 4 "$OUT/$BUILD_ID.apk" || exit 1
+(cd "$OUT" && shasum -a 256 "$BUILD_ID.apk" "symbols/$BUILD_ID/app.android-arm64.symbols" > "$BUILD_ID.sha256" && shasum -a 256 -c "$BUILD_ID.sha256")
+```
+
+如需还原崩溃栈，在同一终端将 `STACK_TRACE` 指向该构建的原始堆栈文件，使用与 APK 构建标识匹配的符号文件。
+
+```bash
+flutter symbolize --debug-info="$SYMBOLS/app.android-arm64.symbols" --input="${STACK_TRACE:?}"
+```
+
+### 桌面音频与短片
+
+macOS 监听 Core Audio 的默认输出和内置耳机接口变化。Windows 监听默认渲染设备变化，按 [mpv 的 WASAPI 实现](https://github.com/mpv-player/mpv/blob/master/audio/out/ao_wasapi_utils.c)选择多媒体角色的默认端点，读取名称、标识和设备类型。均衡器按系统标识的摘要区分同名设备，未指定标识时沿用类型和名称。设备曲线留在本机，迷你播放器的预设选择和两个显示开关随外观设置备份。
+
+macOS 通过 AVFoundation 接收 RGBA 帧并合成带原声的 MP4，Windows 使用 PATH 中的 FFmpeg。输入是本机音频文件。桌面端会把 CUE 分曲起点计入裁切位置。Windows 需启用 libx264 和 AAC 编码，未安装时在应用里提示。首次安装或调整 PATH 后需重启播放器。
+
+在 macOS 上可以只编译原生实现并检查输出。以下命令使用内置音频，不播放到扬声器。它不覆盖 Flutter 窗口、插件注册、沙盒目录授权和签名。
+
+```bash
+mkdir -p build/verify/roadmap-native
+swiftc -parse-as-library macos/Runner/AudioOutput.swift macos/Runner/LyricClipEncoder.swift tool/check_macos_clip.swift -o build/verify/roadmap-native/check-macos
+build/verify/roadmap-native/check-macos
+```
 
 ### 本地复现平台构建
 

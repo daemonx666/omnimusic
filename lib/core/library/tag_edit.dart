@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import 'scanner.dart' show readTrack, replaceFile;
+import 'sylt.dart';
 import 'vorbis_tags.dart';
 
 enum TagField { title, artist, album, albumArtist, genre, year, track }
@@ -81,15 +82,6 @@ TagHead readTagHead(File file) {
   }
 }
 
-Uint8List _removeUnsync(Uint8List data) {
-  final out = BytesBuilder(copy: false);
-  for (int i = 0; i < data.length; i++) {
-    out.addByte(data[i]);
-    if (data[i] == 0xff && i + 1 < data.length && data[i + 1] == 0) i++;
-  }
-  return out.takeBytes();
-}
-
 const _id3Frames = {
   TagField.title: ['TIT2'],
   TagField.artist: ['TPE1'],
@@ -143,7 +135,7 @@ typedef _Frame = ({String id, Uint8List raw, Uint8List body});
     if (version != 3 && version != 4) throw const TagFailure('format');
     final flags = head[5];
     var data = Uint8List.sublistView(head, 10, 10 + _synchsafe(head, 6));
-    if (version == 3 && flags & 0x80 != 0) data = _removeUnsync(data);
+    if (version == 3 && flags & 0x80 != 0) data = removeId3Unsync(data);
     var start = 0;
     if (flags & 0x40 != 0) {
       if (data.length < 4) throw const TagFailure('format');
@@ -601,6 +593,8 @@ Future<TagResult> applyTagEdit(
       for (final picture in tag.pictures) '${sha256.convert(picture.bytes)}',
     ];
     if (_audioDigest(staged, next.length) != audio ||
+        (extension == '.mp3' &&
+            readSyncedLyrics(staged) != readSyncedLyrics(file)) ||
         !TagField.values.every(same) ||
         // A second reader has to understand the result as well.
         (written.title ?? '') != (wanted[TagField.title] ?? '') ||

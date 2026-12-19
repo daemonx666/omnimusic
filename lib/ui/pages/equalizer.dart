@@ -53,15 +53,21 @@ class _EqualizerPageState extends State<_EqualizerPage> {
   _Shell get s => widget.shell;
   late Equalizer draft = s.d.equalizer;
   Timer? _later;
+  String? _device;
 
   @override
   void initState() {
     super.initState();
+    _device = s.a.equalizerDevice;
     s.a.addListener(_follow);
   }
 
   /// Another output may bring its own curve while the page is open.
   void _follow() {
+    if (_device != s.a.equalizerDevice) {
+      _device = s.a.equalizerDevice;
+      _later?.cancel();
+    }
     if (!mounted || _later?.isActive == true) return;
     // The output shown under the curve may have changed as well.
     setState(() => draft = s.d.equalizer);
@@ -325,7 +331,11 @@ class _EqualizerPageState extends State<_EqualizerPage> {
                         'bluetooth' => t('蓝牙', 'Bluetooth'),
                         'wired' => t('有线耳机', 'Wired headphones'),
                         'usb' => 'USB',
-                        _ => t('扬声器', 'Speaker'),
+                        'display' => t('显示器', 'Display'),
+                        'airplay' => 'AirPlay',
+                        'headphones' => t('耳机', 'Headphones'),
+                        'speaker' => t('扬声器', 'Speaker'),
+                        _ => t('系统输出', 'System output'),
                       }}${route.name.isEmpty ? '' : ' · ${route.name}'}',
                     ),
                     value: s.a.settings['equalizerByDevice'] == true,
