@@ -19,6 +19,24 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Reserve space for the Android build
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h "$GITHUB_WORKSPACE"
+          # The hosted image includes NDK 30 alongside the default NDK and
+          # the app's pinned NDK 29. Some plugins also install NDK 28.
+          revision=30.0.16248370
+          candidate="$ANDROID_HOME/ndk/$revision"
+          if [[ -d "$candidate" && ! -L "$candidate" &&
+                ! "$candidate" -ef "${ANDROID_NDK_HOME:-}" &&
+                ! "$candidate" -ef "${ANDROID_NDK_ROOT:-}" &&
+                ! "$candidate" -ef "${ANDROID_NDK:-}" ]]; then
+            du -sh "$candidate"
+            sdkmanager --uninstall "ndk;$revision" --sdk_root="$ANDROID_HOME"
+          fi
+          df -h "$GITHUB_WORKSPACE"
       - name: Ensure unzip is available for the Flutter SDK
         if: runner.os == 'Windows'
         shell: pwsh
@@ -56,7 +74,12 @@ jobs:
       - if: runner.os == 'Windows'
         run: flutter build windows --release
       - if: runner.os == 'Linux'
-        run: flutter build apk --debug
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          flutter build apk --debug --no-pub
+      - name: Report Android build disk usage
+        if: always() && runner.os == 'Linux'
+        run: df -h "$GITHUB_WORKSPACE"
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
