@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "omnimusic-previews",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "4325", "--bind", "127.0.0.1", "--directory", "docs/previews"],
+      "port": 4325
+    }
+  ]
+}

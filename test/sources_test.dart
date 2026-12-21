@@ -4,16 +4,63 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:omnimusic/core/app_release.dart';
 import 'package:omnimusic/core/db/store.dart';
 import 'package:omnimusic/core/download/downloads.dart';
 import 'package:omnimusic/core/library/scanner.dart';
 import 'package:omnimusic/core/plugins/package.dart';
 import 'package:omnimusic/core/plugins/plugins.dart';
 import 'package:omnimusic/core/plugins/presets.dart';
+import 'package:omnimusic/core/plugins/runtime.dart';
 import 'package:omnimusic/core/plugins/source_list.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('LRCLIB identifies the app and only sends track metadata', () async {
+    final preset = presets.singleWhere((p) => p.id == 'omni.lrclib');
+    final bundle = await preset.resolve();
+    final script = utf8.decode(bundle.files['index.js']!);
+    final result = await runPlugin(
+      '''
+      const fetch = async (url, options) => {
+        host.storage.set("request", {url, options});
+        return {ok: true, json: async () => [
+          {trackName:"潮汐 & 星",artistName:"A+B",duration:260,syncedLyrics:"wrong"},
+          {trackName:"潮汐 & 星",artistName:"A+B",duration:221,plainLyrics:"match"}
+        ]};
+      };
+      $script
+      ''',
+      {
+        'fn': 'searchLyrics',
+        'args': {
+          'title': '潮汐 & 星',
+          'artist': 'A+B',
+          'album': '夏夜',
+          'duration': 220000,
+          'path': '/private/test.flac',
+        },
+        'settings': {},
+        'storage': {},
+        'locales': {},
+      },
+      [],
+    );
+    final request = result['storage']['request'];
+    final uri = Uri.parse(request['url']);
+    expect(uri.origin, 'https://lrclib.net');
+    expect(uri.path, '/api/search');
+    expect(uri.queryParameters, {
+      'track_name': '潮汐 & 星',
+      'artist_name': 'A+B',
+      'album_name': '夏夜',
+    });
+    expect(request['options'], {
+      'headers': {'User-Agent': 'OmniMusic/$appVersion ($appProjectUrl)'},
+    });
+    expect(result['value'], {'lrc': 'match'});
+  });
+
   test('GitHub file web links, manifest directories and repository links', () {
     expect(
       githubLocation('github.com/user/music.git/'),

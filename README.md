@@ -18,7 +18,7 @@ OmniMusic 是一款以本地曲库为主的开源音乐播放器。无需注册�
 
 ## 开发
 
-基线为 Flutter 3.50.1 和 Dart 3.14.0。macOS 需要可用的完整 Xcode、Swift Package Manager 和 CocoaPods。Android 使用 JDK、SDK Platform 36、Build Tools 36.0.0 和 NDK 29.0.14206865，部分依赖还要求 SDK 35 与 NDK 28.2.13676358。先在各平台工具中完成许可和组件安装。
+Mac 上使用 Flutter 3.50.3 和 Dart 3.14.3，避开旧框架的无障碍更新问题。需要完整的 Xcode、Swift Package Manager 和 CocoaPods，见[本地构建与验收](docs/platforms.md#本地复现平台构建)。Linux 和 Windows 构建仍使用 Flutter 3.50.1 和 Dart 3.14.0。Android 使用 JDK、SDK Platform 36、Build Tools 36.0.0 和 NDK 29.0.14206865，部分依赖还要求 SDK 35 与 NDK 28.2.13676358。先在各平台工具中完成许可和组件安装。
 
 ```bash
 flutter doctor -v
@@ -42,6 +42,8 @@ flutter build apk --debug
 ```
 
 本地测试包位于 `build/app/outputs/flutter-apk`。本轮 ARM64 测试包 `OmniMusic-1.0.0-arm64-qa4.apk` 使用调试签名，附校验清单和独立符号文件，见[构建说明](docs/platforms.md#android-arm64-测试包)。旧版 `app-profile.apk` 支持额外架构，未包含本轮功能。正式发行需单独签名。
+
+测试前先看[测试文件的位置与清理](docs/verification.md#测试文件的位置与清理)：大文件放 `build/verify`，模拟器重复使用，测完清理。
 
 ## 使用
 

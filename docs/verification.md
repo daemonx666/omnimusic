@@ -1,10 +1,19 @@
 # OmniMusic 验证记录
 
-macOS arm64 · Flutter 3.50.1 · Dart 3.14.0。以下为本地开发版的验证记录，未发布、未做正式签名。远程构建结果见[GitHub Actions](https://github.com/daemonx666/omnimusic/actions/workflows/verify.yml)。阶段成果与剩余事项见[开发清单](progress.md)。
+以下按日期记录本地验收结果。远程构建结果见[GitHub Actions](https://github.com/daemonx666/omnimusic/actions/workflows/verify.yml)。阶段成果与剩余事项见[开发清单](progress.md)。
+
+## macOS Release 与歌词插件
+
+2026-12-20。在 `1e17e2c` 加本地修复的工作区，使用 Flutter 3.50.3、Dart 3.14.3、Xcode 27.3 和 CocoaPods 1.17.0，生成 1.0.0 通用包。[验收记录与 DMG 摘要](evidence/macos-release-1.0.0.json)对应本地临时签名包，未公证、未上传。复现步骤见[平台构建说明](platforms.md#本地复现平台构建)。
+
+- 17 个原生二进制均含 arm64 和 x86_64。DMG 校验通过，从只读挂载的镜像取出应用，131 个文件与链接同构建产物一致。两种架构均通过完整签名检查。保留沙盒，未发现 JIT、调试权限或 Debug 库。另在 3.50.1 上连续两次构建，确认只更新 Dart 代码后签名仍有效。
+- 在 Apple 芯片 Mac 上从安装目录启动，首页可用，升级前的曲库与历史记录均保留，LRCLIB 1.0.1 重启后保持开启。打开并取消内置 Amber 安装预览后，插件页和首页仍能正常切换。未在 Intel Mac 上运行。构建时探测不到 iOS 和模拟器 SDK，本轮没有构建 iOS。
+- Flutter 3.50.1 在安装插件后曾触发原生无障碍桥崩溃。同一离线安装流程采集 37 帧，3.50.1 有两帧存在孤立节点，3.50.3 未发现孤立或悬空节点。[回归测试](../tool/macos_plugin_semantics_test.dart)在独立数据库中执行首次安装和页面切换。
+- 静态分析与格式检查通过，默认测试 267 项通过、6 项跳过。单独运行 LRCLIB 公开样例，拿到非空歌词。本机确认一首本地歌曲的同步歌词已缓存，未批量查询曲库。Release 内的 QuickJS 桥验证了 8 个引擎，1,024 次分配与释放逐一匹配。
 
 ## 本轮功能验证
 
-2026-12-19。范围为[路线图](roadmap.md)中的八项扩展。下方历史记录中的云端构建和手机测试只对应当时的代码。
+2026-12-19。macOS arm64 · Flutter 3.50.1 · Dart 3.14.0。范围为[路线图](roadmap.md)中的八项扩展。下方历史记录中的云端构建和手机测试只对应当时的代码。
 
 Flutter 串行扩展回归 **309 项通过、0 失败、4 项跳过**，耗时 5 分 12 秒。已启用本地 libmpv、PCM 捕获、FFmpeg、公开 RSS 和只读回环 WebDAV。未配置官方 LocalSend 核心双向互测、Jellyfin 与 Navidrome 的本轮专用环境。未开启外部插件联网样本组。静态分析、135 个 Dart 文件格式、语义颜色、Android 采样器 6 项测试和插件目录一致性检查通过。
 
@@ -586,7 +595,8 @@ done
 沿用上一步创建的 `MUSIC_DIR`。基础样本中的裸 AAC 和 WAV 用文件名与外置歌词区分，多份文件音频相同。用[设备样本工具](../tool/android_mixed_fixture.py)重新截取不同片段，保留 3750 份已有标签和封面样本，并将最后三段 PCM 换成完整的 Studio Sessions。生成的归档内有 628 份 MP3、625 份 FLAC、1250 份 M4A、各 625 份 Ogg Vorbis、Opus、裸 AAC 和 622 份 WAV。音频与歌词合计 410424880 字节。校验覆盖预期文件名、5000 份音频内容摘要互异、外置歌词和三首完整原曲。相同录音加不同标签也会产生不同摘要。
 
 ```bash
-QA_DIR="$(mktemp -d)" || exit 1
+QA_DIR="$PWD/build/verify/android-mixed"
+mkdir -p "${QA_DIR}" || exit 1
 QA_ARCHIVE="${QA_DIR}/android-mixed.tar"
 python3 -B tool/android_mixed_fixture.py "${QA_ARCHIVE}" --from-library "${MUSIC_DIR:?}" || exit 1
 python3 -B tool/android_mixed_fixture.py "${QA_ARCHIVE}" || exit 1
@@ -607,6 +617,38 @@ adb -s "${ANDROID_SERIAL:?}" shell 'content query --uri content://media/external
 在上述八种格式输入中，从 5000 条本地元数据拆出首字母和大小后，其余 JSON 只有 8 种不同文本。相同的文本在一次读库中共享，仍然单独返回可修改的歌曲详情。三轮复测首扫 7461 / 6611 / 7047 ms，复扫 141 / 346 / 170 ms，读库中位 43 ms、检索中位 51 ms，峰值 RSS 中位 78,102,528 字节。各轮均重新核对 SQLite 记录和完整性，结果相同。扫描器峰值没有可辨认的下降，两轮的主机负载与缓存条件存在差异。
 
 ## 复现
+
+### 测试文件的位置与清理
+
+测试产生的大文件统一放在项目的 `build/verify/<任务名>`，不要放进 `/tmp`。这个目录不进版本控制，也不参与静态分析。包括旧版本安装包、样本归档、官方 LocalSend 核心的编译产物（设置 `CARGO_TARGET_DIR`）、临时服务和截图。
+
+```bash
+export VERIFY_DIR="$PWD/build/verify/lan-pairing"   # 最后一段换成本次任务名
+mkdir -p "${VERIFY_DIR}"
+export CARGO_TARGET_DIR="${VERIFY_DIR}/cargo-target"
+```
+
+安卓模拟器固定用 `omni_test`，双端互测再加一台 `omni_test_b`，放在默认的 `~/.android/avd`。先查已有的，没有才新建，不要每个任务建一台。需要空白环境时，用 `-wipe-data` 启动原有模拟器。命令需要 JDK 17 以上，下面使用 Android Studio 自带的版本。
+
+```bash
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+"${ANDROID_HOME}/emulator/emulator" -list-avds
+echo no | "${ANDROID_HOME}/cmdline-tools/latest/bin/avdmanager" create avd -n omni_test -k "system-images;android-35;default;arm64-v8a" -d pixel
+"${ANDROID_HOME}/emulator/emulator" -avd omni_test -no-snapshot-save
+```
+
+创建时如提示缺少系统镜像里的 `devices.xml`，可以忽略，以 `-list-avds` 能列出为准。
+
+测试结束后：
+
+1. 把需要保留的截图和 CSV 放进 `docs/evidence`，结论写进本文。
+2. 停掉本次启动的模拟器和临时服务，卸载挂载的映像。
+3. 删除本次的 `build/verify/<任务名>`，保留 `omni_test` 供下次使用。
+
+`flutter clean` 会清空整个 `build`，包括 `build/verify`，运行前先保存需要的结果。发布签名密钥不要放在这里。
+
+### 基础与扩展检查
 
 基础检查在项目根目录运行，不读取个人音乐或服务凭据。
 

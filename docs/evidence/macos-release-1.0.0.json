@@ -1,0 +1,55 @@
+{
+  "date": "2026-12-20",
+  "source_base": "1e17e2c08e4bb0a62a1425e88480f3a7d36fff3c",
+  "includes_local_changes": true,
+  "bundle": "io.github.daemonx666.omnimusic",
+  "version": "1.0.0",
+  "configuration": "Release",
+  "flutter": "3.50.3",
+  "flutter_revision": "493b58a7f990b9f69491a0116208c713946ece77",
+  "dart": "3.14.3",
+  "xcode": "Xcode 27.3",
+  "cocoapods": "1.17.0",
+  "dmg": "OmniMusic-1.0.0-macos-universal.dmg",
+  "dmg_bytes": 40893700,
+  "dmg_sha256": "210e48870b1768ec564d52d420a882c3a01efab1b62c6d64ec043caab9af6333",
+  "app_framework_sha256": "53a3cc71eda65c12446125569d3abf04191891cc48640053361692b676eb8111",
+  "signature": "ad hoc",
+  "notarized": false,
+  "sandbox": true,
+  "debugger_entitlement": false,
+  "architectures": [
+    "arm64",
+    "x86_64"
+  ],
+  "universal_mach_o_files": 17,
+  "verified_files_and_links": 131,
+  "native_launch_architecture": "arm64",
+  "flutter_tests": {
+    "passed": 267,
+    "skipped": 6,
+    "failed": 0
+  },
+  "plugin_install_semantics": {
+    "3.50.1": {
+      "frames": 37,
+      "errors": 2,
+      "orphans": 2,
+      "dangling": 0
+    },
+    "3.50.3": {
+      "frames": 37,
+      "errors": 0,
+      "orphans": 0,
+      "dangling": 0
+    }
+  },
+  "lyrics": {
+    "plugin": "omni.lrclib",
+    "version": "1.0.1",
+    "enabled_after_restart": true,
+    "public_fixture_passed": true,
+    "synced_local_track_cache_confirmed": true,
+    "bulk_lookup": false
+  }
+}

@@ -17,7 +17,7 @@ Android 当前锁定 file_picker 10.3.10。Flutter 构建日志提示 file_picke
 
 默认 iOS 配置保留手动输入 IPv4 的路径。若 Apple 已向此 App ID 授予组播能力，请在具备该权限的签名配置中将 Code Signing Entitlements 设为 `Runner/RunnerMulticast.entitlements`。只有描述文件实际允许时才能使用该配置。应用会在开启局域网时尝试发现设备，系统拒绝多播或广播不影响手动定向连接。对受保护目录的书签采用显式开启和释放访问权的方式，避免解析时重复持有。
 
-首轮 Apple 原生构建还需要 CocoaPods 依赖中音频库的 libmpv 归档。应在允许访问上游包源的环境完成并保留校验结果。此次在已安装的 macOS 命令行工具 SDK 单独验证了书签解析选项名和类型，也对两个 Runner 的 Swift 源文件做了语法解析。在本机复现完整构建仍需可用的 Xcode 许可和对应系统 SDK。
+首次构建需安装完整的 Xcode、对应平台 SDK 和 CocoaPods。音频插件通过 CocoaPods 获取 libmpv，按插件 Makefile 固定的 SHA-256 校验归档。macOS Release 保留应用沙盒和用户所选目录的书签权限，省略空的钥匙串共享组，并按 [Apple 的说明](https://developer.apple.com/documentation/security/resolving-common-notarization-issues)关闭 Release 目标的调试权限注入。需要共享钥匙串时，应配置真实的访问组和匹配的签名身份。
 
 ### Android ARM64 测试包
 
@@ -61,13 +61,35 @@ build/verify/roadmap-native/check-macos
 
 ### 本地复现平台构建
 
-本机 Xcode 16.2（16C5032a）执行 `xcodebuild -license check` 和 `xcodebuild -checkFirstLaunchStatus` 均返回 69，`xcodebuild -showsdks` 明确提示许可尚未接受。需要由所有者阅读并接受 Xcode 许可，准备 macOS 和 iOS SDK 及 CocoaPods。先用完整的 Xcode 确认目标 SDK，再构建。iOS 命令不签名。
+Mac 构建使用 Flutter 3.50.3、Xcode 27.3 和 CocoaPods 1.17.0。Flutter 3.50.1 在首次安装歌词插件时曾触发原生无障碍桥崩溃。3.50.3 包含[弹窗切换时的无障碍节点修复](https://github.com/flutter/flutter/pull/198077)。下方的离线回归会检查安装前后提交的节点是否都能从根节点访问。
+
+在项目根目录执行以下命令。环境变量只影响当前终端，不需要切换系统默认开发目录。首次使用 Xcode 时，由本机管理员完成许可和组件安装。无 Developer ID 时生成本机临时签名的 Release，公开分发还需签名和公证。
 
 ```bash
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+xcodebuild -license check
+xcodebuild -checkFirstLaunchStatus
 xcodebuild -showsdks
+pod --version
+flutter --version
 flutter pub get --enforce-lockfile
+flutter test --no-pub tool/macos_plugin_semantics_test.dart
 flutter build macos --release
+APP="$PWD/build/macos/Build/Products/Release/omnimusic.app"
+codesign --verify --deep --strict --verbose=2 "$APP"
+codesign -d --entitlements :- "$APP"
+lipo -archs "$APP/Contents/MacOS/omnimusic"
+```
+
+如果 Dart 的 AOT 编译器被系统终止并返回 `-9`，先检查系统日志及当前 Flutter SDK 的 `gen_snapshot_arm64` 和 `gen_snapshot_x64`。本次两者均缺失，从与 [Flutter 官方归档](https://docs.flutter.dev/install/archive)版本及摘要匹配的 SDK 恢复后，验证原厂签名和两份工具的 `--version`。不要关闭系统安全检查。
+
+若增量构建时报 `nested code is modified or invalid`，检查 Runner 的 Flutter 嵌入脚本是否把构建目录的 `App.framework/Versions/A/App` 声明为输入，并将应用内的 `App.framework` 声明为输出。只改 Dart 代码后再次构建，外层签名也应随内层框架更新。每次打包前都检查完整的应用签名。
+
+单独构建 iOS 需要安装 iPhoneOS SDK。以下命令不执行发行签名。
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+xcrun --sdk iphoneos --show-sdk-path
 flutter build ios --release --no-codesign
 ```
 

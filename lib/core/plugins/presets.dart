@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart' show rootBundle;
 
+import '../app_release.dart';
 import '../db/store.dart';
 import 'package.dart';
 import 'source_list.dart';
@@ -80,7 +81,7 @@ class Preset {
     final manifest = <String, dynamic>{
       'id': id,
       'name': name,
-      'version': '1.0.0',
+      'version': id == 'omni.lrclib' ? '1.0.1' : '1.0.0',
       'author': 'OmniMusic',
       if (skin) 'skin': 'skin.json' else 'main': 'index.js',
       if (!skin)
@@ -181,13 +182,14 @@ const _themes = {
   },
 };
 
-const _lyrics = r"""
+const _lyrics =
+    """
 export async function searchLyrics({title,artist,album,duration}){
   if(!title||!artist)return {lines:[]};
   const params=new URLSearchParams({track_name:title,artist_name:artist});
   if(album)params.set("album_name",album);
   const response=await fetch("https://lrclib.net/api/search?"+params,{
-    headers:{"User-Agent":"OmniMusic/1.0 (lyrics plugin)"}
+    headers:{"User-Agent":"OmniMusic/$appVersion ($appProjectUrl)"}
   });
   if(!response.ok)throw Error("LRCLIB HTTP "+response.status);
   const seconds=duration/1000;

@@ -8,6 +8,7 @@ import 'plugins/package.dart';
 /// Keep in step with `version` in pubspec.yaml. A test compares the two.
 const appVersion = '1.0.0';
 const _repository = 'daemonx666/omnimusic';
+const appProjectUrl = 'https://github.com/$_repository';
 
 class AppRelease {
   final String version, notes;
