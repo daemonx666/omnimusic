@@ -1,0 +1,74 @@
+{
+  "date": "2026-12-21",
+  "build_source": "7ded508800cf34b0c551c0da06440e1b2517c822",
+  "configuration": "Release",
+  "bundle_id": "io.github.daemonx666.omnimusic",
+  "version": "1.0.0",
+  "flutter": "3.50.3",
+  "dart": "3.14.3",
+  "xcode": "Xcode 27.3",
+  "cocoapods": "1.17.0",
+  "architectures": [
+    "arm64",
+    "x86_64"
+  ],
+  "tested_mac": "arm64",
+  "signature": "ad hoc",
+  "notarized": false,
+  "sandbox": true,
+  "mach_o_universal": 17,
+  "files_and_links": 131,
+  "dmg": "OmniMusic-1.0.0-macos-universal.dmg",
+  "dmg_bytes": 40875135,
+  "dmg_sha256": "f888746b8c4b49d7b9b3827ce3dcca5ce190dd61c84a4cb4533494746ff9c142",
+  "app_framework_sha256": "9df38375ed7b9c47360fd6f0ddf6b9f30726fbce36e20ca653090a22bd72ebbb",
+  "executable_sha256": "cfb13de106dd9ca657f2248e684d66e736e989e9dcc83e5a9a8662e6559467e6",
+  "tests": {
+    "flutter_3.50.1": {
+      "passed": 272,
+      "skipped": 6
+    },
+    "flutter_3.50.3": {
+      "passed": 272,
+      "skipped": 6
+    },
+    "mac_plugin_semantics": "passed",
+    "market_passed": 7,
+    "android_sampler_passed": 6
+  },
+  "plugins": {
+    "netease": {
+      "version": "0.1.15",
+      "enabled": true,
+      "capabilities_checked": [
+        "search",
+        "lyrics",
+        "stream"
+      ]
+    },
+    "omni.lrclib": {
+      "version": "1.0.1",
+      "enabled": true,
+      "capabilities_checked": [
+        "searchLyrics"
+      ]
+    }
+  },
+  "netease_archive_sha256": "97bae3919240fed6fb36a72e060d79044164ceb9bfc9a44796432d280894dbe2",
+  "live_checks": {
+    "mac_desktop_search": true,
+    "encrypted_plugin_state": true,
+    "synchronized_lyrics": [
+      "netease",
+      "omni.lrclib"
+    ],
+    "isolated_playback_ms": 3137,
+    "audio_output": "null",
+    "account_login": false,
+    "search_after_restart": true,
+    "desktop_results_for_piano": 30,
+    "plugin_failures_after_restart": 0,
+    "library_preserved": true,
+    "history_preserved": true
+  }
+}
