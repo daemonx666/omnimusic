@@ -34,7 +34,9 @@ jobs:
                 ! "$candidate" -ef "${ANDROID_NDK_ROOT:-}" &&
                 ! "$candidate" -ef "${ANDROID_NDK:-}" ]]; then
             du -sh "$candidate"
-            sdkmanager --uninstall "ndk;$revision" --sdk_root="$ANDROID_HOME"
+            JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}" \
+              "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+              --uninstall "ndk;$revision" --sdk_root="$ANDROID_HOME"
           fi
           df -h "$GITHUB_WORKSPACE"
       - name: Ensure unzip is available for the Flutter SDK
