@@ -20,6 +20,7 @@ import 'package:omnimusic/core/skins/builtin.dart';
 import 'package:omnimusic/core/sync/journal.dart';
 import 'package:omnimusic/core/transfer/lan.dart';
 import 'package:omnimusic/main.dart';
+import 'package:omnimusic/ui/theme/omni_colors.dart';
 import 'package:omnimusic/workspace.dart';
 
 class _Picker extends FilePicker {
@@ -137,6 +138,37 @@ class _Online extends Plugins {
   }
 }
 
+// Flutter normalizes accessibility screenshots to one pixel per logical
+// pixel. Keep layout and hit targets at the original size, and scale only
+// the painted scene for the built-in textContrastGuideline. This keeps
+// antialiased edges of small, half-pixel-aligned glyphs from dominating.
+Widget _contrastViewport(WidgetTester tester, Widget child) {
+  final media = MediaQueryData.fromView(tester.view);
+  return FittedBox(
+    child: SizedBox.fromSize(
+      size: media.size,
+      child: MediaQuery(data: media, child: child),
+    ),
+  );
+}
+
+class _PixelTextContrastGuideline extends MinimumTextContrastGuideline {
+  const _PixelTextContrastGuideline();
+
+  @override
+  Future<Evaluation> evaluate(WidgetTester tester) async {
+    final viewport = tester.view.physicalSize;
+    try {
+      tester.view.physicalSize = viewport * 4;
+      await tester.pump();
+      return await super.evaluate(tester);
+    } finally {
+      tester.view.physicalSize = viewport;
+      await tester.pump();
+    }
+  }
+}
+
 void main() {
   // Each test uses its own database.
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -154,6 +186,7 @@ void main() {
     Size size, {
     bool desktop = false,
     bool podcast = false,
+    bool contrastViewport = false,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -212,7 +245,10 @@ void main() {
       Lyric(4000, '第三行歌词'),
       Lyric(6000, '第四行歌词'),
     ];
-    await tester.pumpWidget(OmniMusicApp(workspace: app));
+    final widget = OmniMusicApp(workspace: app);
+    await tester.pumpWidget(
+      contrastViewport ? _contrastViewport(tester, widget) : widget,
+    );
     await tester.pumpAndSettle();
     return app;
   }
@@ -472,9 +508,67 @@ void main() {
     await stop(tester, app);
   });
 
+  testWidgets(
+    'contrast samples fractional Chinese text and rejects low contrast',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const guideline = _PixelTextContrastGuideline();
+      // Exercise the original navigation colours at fractional offsets. Each
+      // label must also fail independently when its contrast is too low.
+      const colors = OmniColors.light;
+      for (final failing in [null, '首页', '设置']) {
+        await tester.pumpWidget(
+          _contrastViewport(
+            tester,
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: ColoredBox(
+                color: colors.surface,
+                child: Stack(
+                  children: [
+                    for (final (label, x, color) in [
+                      ('首页', 99.5, colors.primary),
+                      ('设置', 263.5, colors.textSecondary),
+                    ])
+                      Positioned(
+                        left: x,
+                        top: 99.5,
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: failing == label
+                                ? colors.textDisabled
+                                : color,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        final result = await guideline.evaluate(tester);
+        expect(result.passed, failing == null, reason: result.reason);
+        if (failing != null) {
+          expect(result.reason, contains(failing));
+          expect(result.reason, contains('at least 4.5'));
+        }
+      }
+    },
+  );
+
   testWidgets('main pages meet the accessibility guidelines', (tester) async {
     final semantics = tester.ensureSemantics();
-    final app = await start(tester, const Size(390, 844));
+    final app = await start(
+      tester,
+      const Size(390, 844),
+      contrastViewport: true,
+    );
     // A solid skin, so the pixel contrast check reads real colours.
     await tester.runAsync(() => app.applySkin(BuiltinSkins.classic));
     await tester.pumpAndSettle();
@@ -483,7 +577,7 @@ void main() {
       for (final (name, rule) in [
         ('label', labeledTapTargetGuideline),
         ('size', androidTapTargetGuideline),
-        ('contrast', textContrastGuideline),
+        ('contrast', const _PixelTextContrastGuideline()),
       ]) {
         final result = await rule.evaluate(tester);
         if (!result.passed) {
@@ -502,12 +596,16 @@ void main() {
     await check('equalizer');
     await tester.pumpWidget(const SizedBox.shrink());
     app.settings['playerStyle'] = {'layout': 'portraitLyrics'};
-    await tester.pumpWidget(OmniMusicApp(workspace: app));
+    await tester.pumpWidget(
+      _contrastViewport(tester, OmniMusicApp(workspace: app)),
+    );
     await tester.pumpAndSettle();
     await tap(tester, find.text(app.deck.current!.title).last);
     await check('lyrics');
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpWidget(OmniMusicApp(workspace: app));
+    await tester.pumpWidget(
+      _contrastViewport(tester, OmniMusicApp(workspace: app)),
+    );
     await tester.pumpAndSettle();
     await tap(tester, find.text('设置'));
     await check('settings');
