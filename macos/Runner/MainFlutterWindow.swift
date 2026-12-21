@@ -1,7 +1,24 @@
 import Cocoa
 import FlutterMacOS
+import Security
 
 class MainFlutterWindow: NSWindow {
+  // An ad-hoc signature has no team to grant a data protection keychain group.
+  // Do not infer this from a failed keychain request or a missing certificate.
+  private static let isAdHocSigned: Bool = {
+    var code: SecCode?
+    var onDisk: SecStaticCode?
+    var info: CFDictionary?
+    guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+          SecCodeCopyStaticCode(code, [], &onDisk) == errSecSuccess, let onDisk,
+          SecCodeCopySigningInformation(onDisk, [], &info) == errSecSuccess,
+          let metadata = info as? [String: Any],
+          let flags = metadata[kSecCodeInfoFlags as String] as? NSNumber else {
+      return false
+    }
+    return SecCodeSignatureFlags(rawValue: flags.uint32Value).contains(.adhoc)
+  }()
+
   private var accesses = [String: URL]()
   private var pickingDirectory = false
 
@@ -63,6 +80,10 @@ class MainFlutterWindow: NSWindow {
       NotificationCenter.default.addObserver(self, selector: #selector(miniFrameChanged), name: name, object: self)
     }
     channel.setMethodCallHandler { [weak self] call, result in
+      if call.method == "isAdHocSigned" {
+        result(Self.isAdHocSigned)
+        return
+      }
       if call.method == "outputRoute" {
         result(self?.audioOutput.current())
         return

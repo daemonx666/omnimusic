@@ -9,6 +9,8 @@
 
 安全存储使用平台钥匙串或凭据管理器。Android 默认安全存储数据排除自动备份与设备迁移，普通应用数据仍遵循系统备份策略；自定义安全存储命名空间需要相应调整排除规则。迁移设备后需要重新输入凭据。
 
+macOS 只有在系统明确报告应用使用[临时签名](https://developer.apple.com/documentation/security/seccodesignatureflags/adhoc)时，才使用登录钥匙串的独立服务 `io.github.daemonx666.omnimusic.adhoc`。其他签名继续使用默认的数据保护钥匙串。两种签名的钥匙串分开，切换签名后可能需要重新连接音源。插件状态仍以密文写入数据库。钥匙串锁定或拒绝访问时，应用不会改用明文或切换存储位置。若搜索时出现系统错误 [−34018](https://developer.apple.com/forums/thread/114456)，应核对应用签名和钥匙串访问组。
+
 Android 当前锁定 file_picker 10.3.10。Flutter 构建日志提示 file_picker 和 share_plus 仍使用 Kotlin Gradle 插件。当前工具链能生成三种 ARM64 包。后续更新 Flutter 或 Android Gradle Plugin 时需要复核此依赖与内置 Kotlin 的兼容性，回归目录授权、文件导入和导出。
 
 [GitHub Actions](https://github.com/daemonx666/omnimusic/actions/workflows/verify.yml) 在推送和拉取请求时检查 macOS、iOS 无签名、Windows 和 Android 构建。Windows 在安装 Flutter 前检查 unzip 是否可用。[首次云端构建](https://github.com/daemonx666/omnimusic/actions/runs/49064143964/job/150922406825)已生成 macOS Release 和 iOS 无签名 Release。iOS 限制应用接入外部脚本，原生构建钩子仍包含 QuickJS，需在签名应用中复核运行行为。正式发布还需要平台签名、许可及真实设备验收。

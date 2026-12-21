@@ -3,11 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart';
 
 import '../db/store.dart';
+import '../download/files.dart' show platform;
 import '../library/health.dart';
 import '../library/scanner.dart';
 import '../plugins/network.dart';
@@ -30,14 +33,32 @@ abstract interface class Vault {
 }
 
 class DeviceVault implements Vault {
-  static const _storage = FlutterSecureStorage();
+  // Select one keychain for the entire vault. Never switch stores on an
+  // authentication error, a locked keychain, or a missing key.
+  late final Future<FlutterSecureStorage> _storage = _open();
+
+  static Future<FlutterSecureStorage> _open() async {
+    if (defaultTargetPlatform == TargetPlatform.macOS &&
+        await platform.invokeMethod<bool>('isAdHocSigned') == true) {
+      return const FlutterSecureStorage(
+        mOptions: MacOsOptions(
+          accountName: 'io.github.daemonx666.omnimusic.adhoc',
+          usesDataProtectionKeychain: false,
+        ),
+      );
+    }
+    return const FlutterSecureStorage();
+  }
+
   @override
-  Future<void> put(String id, String data) =>
-      _storage.write(key: 'omni.source.$id', value: data);
+  Future<void> put(String id, String data) async =>
+      (await _storage).write(key: 'omni.source.$id', value: data);
   @override
-  Future<String?> read(String id) => _storage.read(key: 'omni.source.$id');
+  Future<String?> read(String id) async =>
+      (await _storage).read(key: 'omni.source.$id');
   @override
-  Future<void> forget(String id) => _storage.delete(key: 'omni.source.$id');
+  Future<void> forget(String id) async =>
+      (await _storage).delete(key: 'omni.source.$id');
 }
 
 class Server {

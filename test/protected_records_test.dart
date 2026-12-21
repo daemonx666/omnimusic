@@ -1,11 +1,132 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omnimusic/core/db/store.dart';
 import 'package:omnimusic/core/db/record_protection.dart';
+import 'package:omnimusic/core/download/files.dart' show platform;
 import 'package:omnimusic/core/plugins/plugins.dart';
+import 'package:omnimusic/core/servers/personal.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('Mac keychain selection', () {
+    const secure = MethodChannel(
+      'plugins.it_nomads.com/flutter_secure_storage',
+    );
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+    setUp(() {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    });
+    tearDown(() {
+      messenger.setMockMethodCallHandler(platform, null);
+      messenger.setMockMethodCallHandler(secure, null);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    for (final adHoc in [true, false, null]) {
+      test(
+        'persist plugin state across vault instances, ad hoc = $adHoc',
+        () async {
+          final keys = <String, String>{};
+          final options = <Map>[];
+          var probes = 0;
+          messenger.setMockMethodCallHandler(platform, (call) async {
+            expect(call.method, 'isAdHocSigned');
+            probes++;
+            return adHoc;
+          });
+          messenger.setMockMethodCallHandler(secure, (call) async {
+            final args = call.arguments as Map;
+            final key = args['key'] as String;
+            options.add(args['options'] as Map);
+            switch (call.method) {
+              case 'read':
+                return keys[key];
+              case 'write':
+                keys[key] = args['value'] as String;
+              case 'delete':
+                keys.remove(key);
+              default:
+                fail('Unexpected secure storage operation: ${call.method}');
+            }
+            return null;
+          });
+          final db = Store.memory();
+          addTearDown(db.close);
+          final first = DeviceVault();
+          db.protection = RecordProtection(first.read, first.put);
+          await db.put('storage', 'music', {'deviceId': 'device-test-value'});
+          final row = (await db.rows(
+            'SELECT body FROM records WHERE bucket=?',
+            ['storage'],
+          )).single;
+          expect(row['body'], startsWith(RecordProtection.prefix));
+          expect(row['body'], isNot(contains('device-test-value')));
+
+          final reopened = DeviceVault();
+          db.protection = RecordProtection(reopened.read, reopened.put);
+          expect(
+            (await db.read('storage', 'music'))['deviceId'],
+            'device-test-value',
+          );
+          await reopened.forget(RecordProtection.keyName);
+          expect(keys, isEmpty);
+          expect(probes, 2);
+          expect(options, isNotEmpty);
+          for (final value in options) {
+            expect(
+              value['usesDataProtectionKeychain'],
+              adHoc == true ? 'false' : 'true',
+            );
+            expect(value['synchronizable'], 'false');
+            expect(
+              value['accountName'],
+              adHoc == true
+                  ? 'io.github.daemonx666.omnimusic.adhoc'
+                  : MacOsOptions.defaultOptions.accountName,
+            );
+          }
+        },
+      );
+    }
+
+    test(
+      'signed build never switches keychains on permission failure',
+      () async {
+        messenger.setMockMethodCallHandler(platform, (_) async => false);
+        final requests = <String>[];
+        messenger.setMockMethodCallHandler(secure, (call) async {
+          requests.add(
+            call.arguments['options']['usesDataProtectionKeychain'] as String,
+          );
+          throw PlatformException(
+            code: 'Unexpected security result code',
+            details: -34018,
+          );
+        });
+        final db = Store.memory();
+        addTearDown(db.close);
+        final vault = DeviceVault();
+        db.protection = RecordProtection(vault.read, vault.put);
+        await expectLater(
+          db.put('storage', 'music', {'deviceId': 'unavailable'}),
+          throwsA(isA<PlatformException>()),
+        );
+        expect(requests, ['true']);
+        expect(
+          await db.rows('SELECT body FROM records WHERE bucket=?', ['storage']),
+          isEmpty,
+        );
+      },
+    );
+  });
+
   test(
     'sensitive records migrate lazily, persist, and reject swaps or damage',
     () async {
