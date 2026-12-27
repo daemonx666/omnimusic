@@ -750,6 +750,7 @@ class Deck extends BaseAudioHandler {
   bool opening = false;
   bool _openingAutoplay = true;
   bool get _wantsPlayback => opening ? _openingAutoplay : playing;
+  bool get startingPlayback => opening && _openingAutoplay;
   double volume = 85;
   Mode mode = Mode.normal;
   Song? get current =>
@@ -1490,8 +1491,43 @@ class Deck extends BaseAudioHandler {
     return false;
   }
 
-  Future<void> edit(void Function(List<Song>) change) async {
-    final song = current, at = position.value, was = playing;
+  /// Removes one occurrence, even when the same song is queued more than once.
+  Future<void> removeAt(int at) {
+    if (at < 0 || at >= tracks.length) return Future.value();
+    final destination = index == at
+        ? -1
+        : index > at
+        ? index - 1
+        : index;
+    return edit((queue) => queue.removeAt(at), currentIndex: destination);
+  }
+
+  /// [to] is the final index, matching the queue's reorder callback.
+  Future<void> move(int from, int to) {
+    if (from < 0 || from >= tracks.length || to < 0 || to >= tracks.length) {
+      return Future.value();
+    }
+    if (from == to) return Future.value();
+    final destination = index == from
+        ? to
+        : from < index && index <= to
+        ? index - 1
+        : to <= index && index < from
+        ? index + 1
+        : index;
+    return edit(
+      (queue) => queue.insert(to, queue.removeAt(from)),
+      currentIndex: destination,
+    );
+  }
+
+  /// [currentIndex] identifies the retained occurrence after the edit; -1
+  /// means it was removed. Indexed queue controls should use [removeAt]/[move].
+  Future<void> edit(
+    void Function(List<Song>) change, {
+    int? currentIndex,
+  }) async {
+    final song = current, at = position.value, was = _wantsPlayback;
     change(tracks);
     _publishQueue();
     if (tracks.isEmpty) {
@@ -1499,7 +1535,7 @@ class Deck extends BaseAudioHandler {
       await stop();
       return;
     }
-    final dest = song == null ? -1 : tracks.indexOf(song);
+    final dest = currentIndex ?? (song == null ? -1 : tracks.indexOf(song));
     await select(
       dest < 0 ? index.clamp(0, tracks.length - 1) : dest,
       autoplay: was,
@@ -1524,7 +1560,7 @@ class Deck extends BaseAudioHandler {
         loaded &&
         mode != Mode.shuffle &&
         mode != Mode.one) {
-      await edit((q) => q.insertAll(index + 1, songs));
+      await edit((q) => q.insertAll(index + 1, songs), currentIndex: index);
     } else {
       tracks.insertAll(next ? index + 1 : tracks.length, songs);
       if (index < 0) index = 0;

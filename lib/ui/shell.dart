@@ -72,6 +72,8 @@ part 'pages/listening.dart';
 part 'pages/personal.dart';
 part 'pages/discovery.dart';
 part 'pages/aggregate.dart';
+part 'shell_desktop/home.dart';
+part 'shell_desktop/player.dart';
 
 String timeLabel(int ms) =>
     '${ms ~/ 60000}:${(ms ~/ 1000 % 60).toString().padLeft(2, "0")}';
@@ -82,6 +84,19 @@ String sizeLabel(int n) => switch (n) {
   _ => '$n B',
 };
 typedef Place = ({int page, String? name, String? id});
+
+// A CallbackShortcuts callback consumes the event even if its body is empty.
+// Reject playback keys before dispatch so the platform text input gets them.
+class _PlaybackKey extends SingleActivator {
+  const _PlaybackKey(super.trigger, {super.meta, super.control});
+
+  @override
+  bool accepts(KeyEvent event, HardwareKeyboard state) {
+    if (!super.accepts(event, state)) return false;
+    final context = FocusManager.instance.primaryFocus?.context;
+    return context?.findAncestorStateOfType<EditableTextState>() == null;
+  }
+}
 
 class Shell extends StatefulWidget {
   final Workspace app;
@@ -96,10 +111,78 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
   OmniColors get c => context.omni;
   bool get mobile => MediaQuery.sizeOf(context).width < 770;
   String t(String zh, String en) => a.lang == 'zh' ? zh : en;
+  static const _macMenu = MethodChannel('omni/macMenu');
+  (String, bool, String)? _menuState;
+
+  Future<void> _handleMacMenu(MethodCall call) async {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    if (a.mini) {
+      await a.setMini(false);
+      if (!mounted || call.method == 'mini') return;
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+    }
+    switch (call.method) {
+      case 'settings':
+        go(8);
+      case 'folder':
+        await addFolder();
+      case 'playlist':
+        await createList();
+      case 'search':
+        _findMusic();
+      case 'queue':
+        queue();
+      case 'mini':
+        await showMini();
+      case 'keys':
+        _showKeys();
+    }
+  }
+
+  void _syncMacMenu() {
+    if (!Platform.isMacOS) return;
+    final mode = a.skin.data['base'] == 'system'
+        ? a.settings['theme']
+        : a.skin.data['base'] ?? a.settings['theme'];
+    final appearance = mode == 'dark'
+        ? 'dark'
+        : mode == 'light'
+        ? 'light'
+        : 'system';
+    if (_menuState == (a.lang, a.mini, appearance)) return;
+    _menuState = (a.lang, a.mini, appearance);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      try {
+        await _macMenu.invokeMethod<void>('configure', {
+          'appearance': appearance,
+          'music': t('音乐', 'Music'),
+          'settings': t('设置…', 'Settings…'),
+          'folder': t('添加音乐文件夹…', 'Add Music Folder…'),
+          'playlist': t('新建歌单…', 'New Playlist…'),
+          'search': nav[1].$2,
+          'queue': t('播放队列', 'Play Queue'),
+          'mini': a.mini
+              ? t('返回主窗口', 'Show Main Window')
+              : t('迷你播放器', 'Mini Player'),
+          'keys': t('键盘快捷键', 'Keyboard Shortcuts'),
+        });
+      } on MissingPluginException {
+        // Widget tests and older native runners do not expose this menu.
+      } on PlatformException catch (error) {
+        a.log('macOS menu · ${error.code}');
+      }
+    });
+  }
+
   final query = TextEditingController();
   final focus = FocusNode();
+  final _shellFocus = FocusNode(skipTraversal: true);
   final history = <Place>[(page: 0, name: null, id: null)];
+  final _visits = [(bucket: PageStorageBucket(), tracks: <Song>[])];
   int cursor = 0, group = 0, sort = 0;
+  bool _descending = false;
   SmartRule? libraryFilter;
   Object? filterRevision;
   List<Song> filteredSongs = const [];
@@ -107,6 +190,7 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
   int get page => place.page;
   Mix? get mix => a.journal.playlists[place.id];
   final chosen = <String>{};
+  String? _rangeAnchor;
   List<Song> detail = [];
   final remote = <String, List<Song>>{}, featured = <String, List<Song>>{};
   final errors = <String, String>{};
@@ -154,6 +238,7 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    if (Platform.isMacOS) _macMenu.setMethodCallHandler(_handleMacMenu);
     WidgetsBinding.instance.addObserver(this);
     a.homeSourcesVersion.addListener(_refreshHomeSources);
     a.accept = (name, files, size) =>
@@ -235,6 +320,7 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    if (Platform.isMacOS) _macMenu.setMethodCallHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     a.homeSourcesVersion.removeListener(_refreshHomeSources);
     a.accept = null;
@@ -247,6 +333,7 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
     delay?.cancel();
     query.dispose();
     focus.dispose();
+    _shellFocus.dispose();
     super.dispose();
   }
 
@@ -256,11 +343,24 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
 
   void go(int i, {String? name, String? id}) {
     chosen.clear();
+    _rangeAnchor = null;
     if (i != 1) rematching = null;
-    if ((page: i, name: name, id: id) != place) {
+    if (i != 1 && focus.hasFocus) _shellFocus.requestFocus();
+    if ((page: i, name: name, id: id) != place ||
+        (i == 11 && !identical(detail, _visits[cursor].tracks))) {
+      _visits.removeRange(cursor + 1, _visits.length);
+      _visits.add((
+        bucket: PageStorageBucket(),
+        tracks: i == 11 ? detail : <Song>[],
+      ));
       history.removeRange(cursor + 1, history.length);
       history.add((page: i, name: name, id: id));
       cursor++;
+      if (history.length > 64) {
+        history.removeAt(0);
+        _visits.removeAt(0);
+        cursor--;
+      }
     }
     redraw();
     if (i == 1) focus.requestFocus();
@@ -268,8 +368,11 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
 
   void back(int n) {
     chosen.clear();
+    _rangeAnchor = null;
     if (cursor + n < 0 || cursor + n >= history.length) return;
     cursor += n;
+    if (page == 11) detail = _visits[cursor].tracks;
+    if (focus.hasFocus) _shellFocus.requestFocus();
     if (page != 1) rematching = null;
     redraw();
   }
@@ -400,29 +503,100 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
     );
   }
 
-  Future<T?> choose<T>(String title, Map<T, String> values) =>
-      showModalBottomSheet<T>(
+  Future<T?> choose<T>(String title, Map<T, String> values, {Offset? anchor}) {
+    if (!mobile && anchor != null) {
+      final overlay =
+          Navigator.of(context).overlay!.context.findRenderObject()!
+              as RenderBox;
+      final point = overlay.globalToLocal(anchor);
+      return showMenu<T>(
         context: context,
-        showDragHandle: true,
-        builder: (ctx) => SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              ListTile(
-                title: Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleMedium,
+        semanticLabel: title,
+        position: RelativeRect.fromRect(
+          point & const Size(1, 1),
+          Offset.zero & overlay.size,
+        ),
+        items: [
+          for (final entry in values.entries)
+            PopupMenuItem<T>(
+              height: 36,
+              value: entry.key,
+              child: Text(entry.value),
+            ),
+        ],
+      );
+    }
+    if (!mobile) {
+      return showDialog<T>(
+        context: context,
+        builder: (ctx) => Dialog(
+          clipBehavior: Clip.antiAlias,
+          child: SizedBox(
+            width: 430,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 12, 10, 8),
+                  child: Row(
+                    children: [
+                      Expanded(child: text(title, bold: true, size: 18)),
+                      icon(
+                        Icons.close,
+                        () => Navigator.pop(ctx),
+                        t('关闭', 'Close'),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              for (final e in values.entries)
-                ListTile(
-                  title: Text(e.value),
-                  onTap: () => Navigator.pop(ctx, e.key),
+                Divider(height: 1, color: c.border),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    children: [
+                      for (final e in values.entries)
+                        ListTile(
+                          dense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 22,
+                          ),
+                          title: Text(e.value),
+                          onTap: () => Navigator.pop(ctx, e.key),
+                        ),
+                    ],
+                  ),
                 ),
-            ],
+              ],
+            ),
           ),
         ),
       );
+    }
+    return showModalBottomSheet<T>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              title: Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            for (final e in values.entries)
+              ListTile(
+                title: Text(e.value),
+                onTap: () => Navigator.pop(ctx, e.key),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget icon(
     IconData data,
     VoidCallback? tap,
@@ -603,7 +777,7 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
           onSecondaryTap: list == null ? null : () => manageList(list),
           borderRadius: BorderRadius.circular(a.skin.radius),
           child: SizedBox(
-            height: 37,
+            height: MediaQuery.sizeOf(context).height < 630 ? 32 : 37,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10),
               child: Row(
@@ -631,8 +805,15 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
     );
   }
 
+  Widget _navGroup(String label) => MediaQuery.sizeOf(context).height < 630
+      ? const Divider(height: 10)
+      : Padding(
+          padding: const EdgeInsets.fromLTRB(10, 17, 8, 6),
+          child: text(label, size: 12, bold: true, color: c.textSecondary),
+        );
+
   Widget sidebar() => SizedBox(
-    width: 208,
+    width: MediaQuery.sizeOf(context).width < 960 ? 178 : 208,
     child: Material(
       color: c.surfaceVariant,
       child: ListView(
@@ -662,8 +843,13 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
               ],
             ),
           ),
-          for (int i = 0; i < 8; i++) navItem(i),
-          const Divider(height: 24),
+          navItem(0),
+          navItem(1),
+          _navGroup(t('我的音乐', 'My music')),
+          for (int i = 2; i <= 5; i++) navItem(i),
+          _navGroup(t('音源与工具', 'Sources & tools')),
+          navItem(6),
+          navItem(7),
           quickNav(
             13,
             Icons.auto_awesome_outlined,
@@ -718,6 +904,66 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
       ),
     ),
   );
+  void _findMusic() {
+    go(1);
+    query.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: query.text.length,
+    );
+  }
+
+  void _showKeys() {
+    final mod = Platform.isMacOS ? '⌘' : 'Ctrl';
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(t('键盘快捷键', 'Keyboard shortcuts')),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final item in [
+                (t('播放或暂停', 'Play or pause'), t('空格', 'Space')),
+                (t('上一首 / 下一首', 'Previous / next'), '$mod ← / →'),
+                (t('搜索', 'Search'), '$mod F'),
+                if (Platform.isMacOS) ...[
+                  (t('添加音乐文件夹', 'Add music folder'), '⌘ O'),
+                  (t('新建歌单', 'New playlist'), '⌘ N'),
+                  (t('迷你播放器', 'Mini player'), '⌘ ⇧ M'),
+                ],
+                (t('后退 / 前进', 'Back / forward'), '$mod [ / ]'),
+                (t('播放队列', 'Queue'), '$mod ⇧ J'),
+                (t('设置', 'Settings'), '$mod ,'),
+              ])
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 9),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(item.$1)),
+                      const SizedBox(width: 24),
+                      Text(
+                        item.$2,
+                        style: TextStyle(
+                          color: c.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(t('关闭', 'Close')),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget searchField() => TextField(
     controller: query,
     focusNode: focus,
@@ -750,13 +996,21 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
           t('前进', 'Forward'),
         ),
         const SizedBox(width: 14),
-        Flexible(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 390),
-            child: searchField(),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: searchField(),
+            ),
           ),
         ),
-        const Spacer(),
+        const SizedBox(width: 8),
+        icon(
+          Icons.keyboard_outlined,
+          _showKeys,
+          t('键盘快捷键', 'Keyboard shortcuts'),
+        ),
         icon(Icons.palette_outlined, () => go(9), nav[9].$2),
         icon(Icons.settings_outlined, () => go(8), nav[8].$2),
       ],
@@ -787,6 +1041,7 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
       dailyKey = null;
       daily = const [];
     }
+    _syncMacMenu();
     final phone = mobile;
     final inner = Column(
       children: [
@@ -813,7 +1068,27 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
               phone ? 16 : 28,
               0,
             ),
-            child: KeyedSubtree(key: ValueKey(place), child: body()),
+            child: phone
+                ? KeyedSubtree(key: ValueKey(place), child: body())
+                : PageStorage(
+                    bucket: _visits[cursor].bucket,
+                    child: TweenAnimationBuilder<double>(
+                      key: PageStorageKey(_visits[cursor].bucket),
+                      tween: Tween(begin: 0.0, end: 1.0),
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 185),
+                      curve: Curves.easeOutCubic,
+                      builder: (_, value, child) => Transform.translate(
+                        offset: Offset(0, 6 * (1 - value)),
+                        child: Opacity(
+                          opacity: .84 + value * .16,
+                          child: child,
+                        ),
+                      ),
+                      child: body(),
+                    ),
+                  ),
           ),
         ),
       ],
@@ -824,25 +1099,61 @@ class _Shell extends State<Shell> with WidgetsBindingObserver {
     final crop = ownImage == null ? a.skin.crop : own;
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.space): () {
-          if (!focus.hasFocus) toggle();
-        },
+        const _PlaybackKey(LogicalKeyboardKey.space): toggle,
         if (!a.mini) ...{
-          const SingleActivator(LogicalKeyboardKey.keyF, meta: true): () =>
-              go(1),
-          const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
-              go(1),
+          for (final mac in [true, false]) ...{
+            SingleActivator(LogicalKeyboardKey.keyF, meta: mac, control: !mac):
+                phone ? () => go(1) : _findMusic,
+            if (!phone) ...{
+              SingleActivator(
+                LogicalKeyboardKey.bracketLeft,
+                meta: mac,
+                control: !mac,
+              ): () =>
+                  back(-1),
+              SingleActivator(
+                LogicalKeyboardKey.bracketRight,
+                meta: mac,
+                control: !mac,
+              ): () =>
+                  back(1),
+              SingleActivator(
+                LogicalKeyboardKey.comma,
+                meta: mac,
+                control: !mac,
+              ): () =>
+                  go(8),
+              SingleActivator(
+                LogicalKeyboardKey.keyJ,
+                shift: true,
+                meta: mac,
+                control: !mac,
+              ): queue,
+            },
+          },
+          if (!phone && page == 1)
+            const SingleActivator(LogicalKeyboardKey.escape): () {
+              if (query.value.composing.isValid) return;
+              if (query.text.isNotEmpty) {
+                query.clear();
+                search('');
+                focus.requestFocus();
+              } else {
+                back(-1);
+              }
+            },
         },
-        const SingleActivator(LogicalKeyboardKey.arrowRight, control: true):
+        const _PlaybackKey(LogicalKeyboardKey.arrowRight, control: true):
             d.skipToNext,
-        const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true):
+        const _PlaybackKey(LogicalKeyboardKey.arrowLeft, control: true):
             d.skipToPrevious,
-        const SingleActivator(LogicalKeyboardKey.arrowRight, meta: true):
+        const _PlaybackKey(LogicalKeyboardKey.arrowRight, meta: true):
             d.skipToNext,
-        const SingleActivator(LogicalKeyboardKey.arrowLeft, meta: true):
+        const _PlaybackKey(LogicalKeyboardKey.arrowLeft, meta: true):
             d.skipToPrevious,
       },
       child: Focus(
+        focusNode: _shellFocus,
         autofocus: true,
         child: PopScope(
           canPop: cursor == 0,

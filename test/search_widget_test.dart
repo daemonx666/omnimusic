@@ -26,8 +26,10 @@ class _Providers extends Plugins {
     }
   }
   final pending = Completer<Json>();
+  int requests = 0;
   @override
   Future<dynamic> call(String id, String fn, [Json args = const {}]) async {
+    requests++;
     if (fn != 'search') throw StateError('Unexpected capability');
     if (args['kind'] != 'tracks') return {args['kind'] as String: <Json>[]};
     if (id == 'slow') return pending.future;
@@ -103,6 +105,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('搜索').first);
       await tester.pumpAndSettle();
+      if (app.desktop) {
+        await tester.tap(find.text('仅搜本地'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField).first, '青空 远山');
+        await tester.pump(const Duration(milliseconds: 450));
+        expect(find.text('远山'), findsOneWidget);
+        expect(providers.requests, 0);
+        await tester.tap(find.text('仅搜本地'));
+        await tester.pump();
+      }
       await tester.enterText(find.byType(TextField).first, '远山');
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();

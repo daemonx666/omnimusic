@@ -121,6 +121,76 @@ void main() {
     expect(messages, isEmpty);
   });
 
+  test(
+    'removing an entry preserves the current duplicate occurrence',
+    () async {
+      final a = tracks.first, b = tracks.last;
+      await deck.replace([a, b, a, b], 2);
+      deck.position.value = const Duration(seconds: 12);
+      await deck.removeAt(1);
+      expect(deck.tracks, [a, a, b]);
+      expect(deck.index, 1);
+      expect(deck.current, same(a));
+      expect(deck.position.value, const Duration(seconds: 12));
+      expect(deck.playing, isTrue);
+
+      await deck.removeAt(1);
+      expect(deck.tracks, [a, b]);
+      expect(deck.index, 1);
+      expect(deck.current, same(b));
+      expect(deck.position.value, Duration.zero);
+    },
+  );
+
+  test(
+    'moving queue entries tracks the selected duplicate occurrence',
+    () async {
+      final a = tracks.first, b = tracks.last;
+      await deck.replace([a, b, a, b], 2);
+      await deck.move(2, 0);
+      expect(deck.tracks, [a, a, b, b]);
+      expect(deck.index, 0);
+
+      await deck.move(3, 0);
+      expect(deck.tracks, [b, a, a, b]);
+      expect(deck.index, 1);
+      await deck.move(0, 3);
+      expect(deck.tracks, [a, a, b, b]);
+      expect(deck.index, 0);
+      expect(deck.playing, isTrue);
+    },
+  );
+
+  test('play next retains the current duplicate occurrence', () async {
+    final a = tracks.first, b = tracks.last;
+    await deck.replace([a, b, a], 2);
+    await deck.enqueueAll([b], next: true);
+    expect(deck.tracks, [a, b, a, b]);
+    expect(deck.index, 2);
+    expect(deck.playing, isTrue);
+  });
+
+  test('editing while loading preserves the requested autoplay', () async {
+    gate = Completer<void>();
+    final change = deck.skipToNext();
+    expect(deck.opening, isTrue);
+    final edit = deck.removeAt(0);
+    gate!.complete();
+    await Future.wait([change, edit]);
+    expect(deck.tracks, [tracks.last]);
+    expect(deck.index, 0);
+    expect(deck.playing, isTrue);
+    expect(deck.playbackState.value.playing, isTrue);
+  });
+
+  test('editing a paused queue keeps playback paused', () async {
+    await deck.pause();
+    await deck.removeAt(1);
+    expect(deck.tracks, [tracks.first]);
+    expect(deck.playing, isFalse);
+    expect(deck.playbackState.value.playing, isFalse);
+  });
+
   test('a stalled transition reopens once without a synthetic pause', () async {
     final states = <bool>[];
     final sub = deck.playbackState.listen((state) => states.add(state.playing));

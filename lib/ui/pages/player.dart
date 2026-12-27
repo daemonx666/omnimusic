@@ -3,22 +3,26 @@ part of '../shell.dart';
 extension _Player on _Shell {
   Widget cover(Song? s, double side) {
     final path = s?.cover;
-    final fallback = DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [c.coverAccent, c.primary, c.text],
-        ),
-      ),
-      child: Center(
-        child: Icon(
-          Icons.album_rounded,
-          size: side * .55,
-          color: c.onPrimary.withValues(alpha: .78),
-        ),
-      ),
-    );
+    final fallback = s != null && !mobile
+        ? CustomPaint(
+            painter: _SleeveArt(s.album.trim().isEmpty ? s.key : s.album),
+          )
+        : DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [c.coverAccent, c.primary, c.text],
+              ),
+            ),
+            child: Center(
+              child: Icon(
+                Icons.album_rounded,
+                size: side * .55,
+                color: c.onPrimary.withValues(alpha: .78),
+              ),
+            ),
+          );
     return SizedBox.square(
       dimension: side,
       child: ClipRRect(
@@ -39,7 +43,7 @@ extension _Player on _Shell {
 
   void toggle() {
     if (d.current == null) return;
-    if (d.playing) {
+    if (d.playing || (!mobile && d.startingPlayback)) {
       d.pause();
     } else {
       d.play();
@@ -47,7 +51,8 @@ extension _Player on _Shell {
   }
 
   Widget playKey({double size = 40, OmniColors? colors}) {
-    final file = a.skin.icons[d.playing ? 'pause' : 'play'];
+    final starting = !mobile && d.startingPlayback;
+    final file = a.skin.icons[d.playing || starting ? 'pause' : 'play'];
     return IconButton.filled(
       // A small button still takes a 48 point touch target.
       style: IconButton.styleFrom(
@@ -57,8 +62,30 @@ extension _Player on _Shell {
         tapTargetSize: MaterialTapTargetSize.padded,
       ),
       onPressed: d.current == null ? null : toggle,
-      tooltip: d.playing ? t('暂停', 'Pause') : t('播放', 'Play'),
-      icon: file == null
+      tooltip: starting
+          ? t('取消加载', 'Cancel loading')
+          : d.playing
+          ? t('暂停', 'Pause')
+          : t('播放', 'Play'),
+      icon: starting
+          ? Stack(
+              alignment: Alignment.center,
+              children: [
+                SizedBox.square(
+                  dimension: size * .72,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: (colors ?? c).onPrimary,
+                  ),
+                ),
+                Icon(
+                  Icons.pause_rounded,
+                  size: size * .44,
+                  color: (colors ?? c).onPrimary,
+                ),
+              ],
+            )
+          : file == null
           ? Icon(
               d.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
               size: size * .7,
@@ -285,6 +312,7 @@ extension _Player on _Shell {
     ),
   );
   Widget playerBar() {
+    if (a.desktop && !mobile) return _desktopPlayerBar();
     final s = d.current, phone = mobile;
     return GestureDetector(
       onVerticalDragEnd: phone && s != null
@@ -400,10 +428,10 @@ extension _Player on _Shell {
     );
   }
 
-  Widget queueList() => ReorderableListView.builder(
+  Widget _mobileQueueList() => ReorderableListView.builder(
     buildDefaultDragHandles: false,
     itemCount: d.tracks.length,
-    onReorderItem: (from, to) => d.edit((q) => q.insert(to, q.removeAt(from))),
+    onReorderItem: (from, to) => d.move(from, to),
     itemBuilder: (_, i) {
       final s = d.tracks[i];
       return ListTile(
@@ -415,11 +443,7 @@ extension _Player on _Shell {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            icon(
-              Icons.close,
-              () => d.edit((q) => q.removeAt(i)),
-              t('移除', 'Remove'),
-            ),
+            icon(Icons.close, () => d.removeAt(i), t('移除', 'Remove')),
             ReorderableDragStartListener(
               index: i,
               child: const Icon(Icons.drag_handle),
@@ -431,6 +455,10 @@ extension _Player on _Shell {
   );
 
   void queue() {
+    if (a.desktop && !mobile) {
+      _desktopQueue();
+      return;
+    }
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -459,9 +487,6 @@ extension _Player on _Shell {
       ),
     );
   }
-
-  Color? _accent(PlayerLook look) =>
-      look.accent == null ? null : hexColor(look.accent!);
 
   void _playerAppearance(BuildContext context, Song song) {
     showModalBottomSheet<void>(
@@ -1373,3 +1398,5 @@ class _LyricsState extends State<_Lyrics> {
     );
   }
 }
+
+/// Keeps scrub previews local so decoder progress cannot pull the thumb away.

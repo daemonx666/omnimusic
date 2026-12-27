@@ -4,6 +4,20 @@ extension _SearchMix on _Shell {
   String sourceLabel(String id) =>
       a.plugins.installed[id]?['name'] ?? a.personal.servers[id]?.name ?? id;
 
+  bool get localSearchOnly =>
+      a.desktop && a.settings['desktopLocalSearch'] == true;
+
+  Widget searchScope() => FilterChip(
+    label: Text(t('仅搜本地', 'Local only')),
+    tooltip: t('不向音源或个人服务器发送搜索词', 'Keep searches on this device'),
+    selected: localSearchOnly,
+    onSelected: (enabled) {
+      final save = a.set('desktopLocalSearch', enabled);
+      search(query.text);
+      unawaited(guard(() => save));
+    },
+  );
+
   Widget searchTools() {
     final target = rematching;
     if (target != null) {
@@ -14,17 +28,24 @@ extension _SearchMix on _Shell {
         subtitle: text(
           '${target.original.title} · ${a.sourceName(target.original)}',
         ),
-        trailing: icon(Icons.close, () {
-          rematching = null;
-          redraw();
-        }, t('取消', 'Cancel')),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (a.desktop && !mobile) searchScope(),
+            icon(Icons.close, () {
+              rematching = null;
+              redraw();
+            }, t('取消', 'Cancel')),
+          ],
+        ),
       );
     }
     return Wrap(
       spacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        if (searchKind == 'tracks')
+        if (a.desktop && !mobile) searchScope(),
+        if (!localSearchOnly && searchKind == 'tracks')
           for (final value in [true, false])
             ChoiceChip(
               showCheckmark: false,
@@ -59,6 +80,7 @@ extension _SearchMix on _Shell {
   Future<void> openRecording(
     Recording group, {
     bool more = false,
+    bool? enqueueNext,
   }) => guard(() async {
     final target = rematching;
     final song = group.sources.length == 1
@@ -99,6 +121,22 @@ extension _SearchMix on _Shell {
       await menu(selected);
       return;
     }
+    if (enqueueNext != null) {
+      await d.enqueueAll([selected], next: enqueueNext);
+      a.songs[selected.key] = selected;
+      if (mounted) {
+        toast(
+          enqueueNext
+              ? t('已设为下一首', 'Queued next')
+              : t('已加入播放队列', 'Added to queue'),
+          action: SnackBarAction(
+            label: t('查看队列', 'View queue'),
+            onPressed: queue,
+          ),
+        );
+      }
+      return;
+    }
     await d.replace([selected]);
     a.songs[selected.key] = selected;
   });
@@ -125,6 +163,13 @@ extension _SearchMix on _Shell {
             leading: Icon(Icons.error_outline, color: c.warning),
             title: text(sourceLabel(id)),
             subtitle: Text(errors[id]!),
+            trailing: mobile
+                ? null
+                : TextButton.icon(
+                    onPressed: () => search(query.text),
+                    icon: const Icon(Icons.refresh, size: 17),
+                    label: Text(t('重新搜索', 'Retry search')),
+                  ),
             onTap: () => go(14),
           ),
         ),
@@ -170,6 +215,18 @@ extension _SearchMix on _Shell {
                         '${group.sources.length} ${t("来源", "sources")}',
                       ),
                     ),
+                  if (!mobile && rematching == null) ...[
+                    icon(
+                      Icons.playlist_play_rounded,
+                      () => openRecording(group, enqueueNext: true),
+                      t('下一首播放', 'Play next'),
+                    ),
+                    icon(
+                      Icons.playlist_add_rounded,
+                      () => openRecording(group, enqueueNext: false),
+                      t('加入播放队列', 'Add to queue'),
+                    ),
+                  ],
                   if (rematching == null)
                     icon(
                       Icons.more_horiz,

@@ -54,6 +54,59 @@ class MainFlutterWindow: NSWindow {
   private static let miniMinimum = NSSize(width: 300, height: 180)
   private static let fullMinimum = NSSize(width: 800, height: 540)
   private var channel: FlutterMethodChannel?
+  private var musicMenu: FlutterMethodChannel?
+
+  // AppKit's standard Find command can consume Command-F before Flutter.
+  // Keep native sheets and modified variants on the normal responder chain.
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    if attachedSheet == nil, modifiers == [.command],
+       event.charactersIgnoringModifiers?.lowercased() == "f", let musicMenu = musicMenu {
+      if !event.isARepeat { musicMenu.invokeMethod("search", arguments: nil) }
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
+  }
+
+  @objc private func performMusicCommand(_ sender: NSMenuItem) {
+    guard let command = sender.representedObject as? String else { return }
+    musicMenu?.invokeMethod(command, arguments: nil)
+  }
+
+  private func configureMusicMenu(_ titles: [String: String]) {
+    switch titles["appearance"] {
+    case "dark": appearance = NSAppearance(named: .darkAqua)
+    case "light": appearance = NSAppearance(named: .aqua)
+    default: appearance = nil
+    }
+    guard let main = NSApp.mainMenu else { return }
+    let id = NSUserInterfaceItemIdentifier("OmniMusic.library")
+    let group = main.items.first(where: { $0.identifier == id }) ?? NSMenuItem()
+    if group.menu == nil {
+      group.identifier = id
+      main.insertItem(group, at: min(1, main.numberOfItems))
+    }
+    group.title = titles["music"] ?? "Music"
+    let menu = NSMenu(title: group.title)
+    group.submenu = menu
+    func bind(_ item: NSMenuItem, _ name: String) {
+      item.title = titles[name] ?? name
+      item.target = self
+      item.representedObject = name
+      item.action = #selector(performMusicCommand(_:))
+    }
+    if let settings = main.items.first?.submenu?.items.first(where: { $0.keyEquivalent == "," }) {
+      bind(settings, "settings")
+    }
+    for (name, key) in [("folder","o"), ("playlist","n"), ("search","f"),
+                        ("queue","j"), ("mini","m"), ("keys","")] {
+      if name == "queue" || name == "keys" { menu.addItem(.separator()) }
+      let item = NSMenuItem(title: "", action: nil, keyEquivalent: key)
+      item.keyEquivalentModifierMask = name == "queue" || name == "mini" ? [.command, .shift] : [.command]
+      bind(item, name)
+      menu.addItem(item)
+    }
+  }
   private let audioOutput = AudioOutput()
   private let clipEncoder = LyricClipEncoder()
   private var fullFrame: NSRect?
@@ -64,19 +117,36 @@ class MainFlutterWindow: NSWindow {
   private var lyricsTranslation: NSTextField?
   override func awakeFromNib() {
     let controller = FlutterViewController()
-    let frame = self.frame
     contentViewController = controller
-    setFrame(frame, display: true)
     minSize = Self.fullMinimum
+    // Persist the main window separately from the floating mini player.
+    if setFrameUsingName("OmniMusicMain") {
+      setFrame(visible(frame, minimum: Self.fullMinimum), display: true)
+    } else if let area = (screen ?? NSScreen.main)?.visibleFrame {
+      let w = min(1240, max(Self.fullMinimum.width, (area.width * 0.88).rounded()))
+      let h = min(840, max(Self.fullMinimum.height, (area.height * 0.9).rounded()))
+      let initial = NSRect(x: area.midX - w / 2, y: area.midY - h / 2, width: w, height: h)
+      setFrame(visible(initial, minimum: Self.fullMinimum), display: true)
+    }
     titleVisibility = .hidden
     titlebarAppearsTransparent = true
     RegisterGeneratedPlugins(registry: controller)
     let channel = FlutterMethodChannel(name: "omni/platform", binaryMessenger: controller.engine.binaryMessenger)
     self.channel = channel
+    let music = FlutterMethodChannel(name: "omni/macMenu", binaryMessenger: controller.engine.binaryMessenger)
+    musicMenu = music
+    music.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "configure", let titles = call.arguments as? [String: String] else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      self?.configureMusicMenu(titles)
+      result(nil)
+    }
     audioOutput.onChange = { [weak self] route in
       self?.channel?.invokeMethod("outputRoute", arguments: route)
     }
-    for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+    for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(miniFrameChanged), name: name, object: self)
     }
     channel.setMethodCallHandler { [weak self] call, result in
@@ -223,7 +293,12 @@ class MainFlutterWindow: NSWindow {
   }
 
   @objc private func miniFrameChanged() {
-    guard isMini else { return }
+    guard isMini else {
+      if isVisible && !styleMask.contains(.fullScreen) && !isMiniaturized && !inLiveResize {
+        saveFrame(usingName: "OmniMusicMain")
+      }
+      return
+    }
     miniReport?.cancel()
     let report = DispatchWorkItem { [weak self] in
       guard let self = self, self.isMini else { return }

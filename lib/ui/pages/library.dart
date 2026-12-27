@@ -105,7 +105,7 @@ extension _Library on _Shell {
     errors.clear();
     hints.clear();
     redraw();
-    if (input.trim().isEmpty) return;
+    if (input.trim().isEmpty || localSearchOnly) return;
     delay = Timer(const Duration(milliseconds: 350), () {
       if (kind == 'tracks') {
         for (final server in a.personal.active.toList()) {
@@ -282,17 +282,37 @@ extension _Library on _Shell {
           : a.local.where((s) => matches(s, q)).toList();
     }
     final found = localHits;
-    final sources = [
-      ...a.plugins.providers('search'),
-      if (searchKind == 'tracks') ...a.personal.active.map((s) => s.id),
-    ];
-    final combined = q.isNotEmpty && searchKind == 'tracks' && aggregate;
+    final sources = localSearchOnly
+        ? <String>[]
+        : [
+            ...a.plugins.providers('search'),
+            if (searchKind == 'tracks') ...a.personal.active.map((s) => s.id),
+          ];
+    final combined =
+        q.isNotEmpty &&
+        searchKind == 'tracks' &&
+        (aggregate || localSearchOnly);
     final suggestions = q.isEmpty
         ? List<String>.from(a.settings['searches'] ?? [])
         : hints.take(5);
     return CustomScrollView(
       slivers: [
         if (mobile) SliverToBoxAdapter(child: searchField()),
+        if (!mobile && q.isEmpty && rematching == null)
+          SliverToBoxAdapter(
+            child: heading(
+              suggestions.isEmpty
+                  ? t('查找音乐', 'Find music')
+                  : t('最近搜索', 'Recent searches'),
+              [
+                if (suggestions.isNotEmpty)
+                  TextButton(
+                    onPressed: () => a.set('searches', <String>[]),
+                    child: Text(t('清空记录', 'Clear history')),
+                  ),
+              ],
+            ),
+          ),
         if (suggestions.isNotEmpty)
           SliverToBoxAdapter(
             child: Wrap(
@@ -334,6 +354,35 @@ extension _Library on _Shell {
               ],
             ),
           ),
+        if (!mobile && q.isEmpty && rematching == null) ...[
+          if (d.recent.isNotEmpty) ...[
+            SliverToBoxAdapter(child: section(t('再听一次', 'Listen again'))),
+            rows(byKeys(d.recent).take(6).toList()),
+          ] else if (a.local.isNotEmpty) ...[
+            SliverToBoxAdapter(child: section(t('最近添加', 'Recently added'))),
+            rows(a.local.take(6).toList()),
+          ] else if (sources.isEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 32),
+                child: Wrap(
+                  spacing: 12,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: addFolder,
+                      icon: const Icon(Icons.create_new_folder_outlined),
+                      label: Text(t('添加音乐文件夹', 'Add music folder')),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => go(7),
+                      icon: const Icon(Icons.extension_outlined),
+                      label: Text(t('浏览音源插件', 'Browse music plugins')),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
         if (combined)
           ...aggregateResults(found, sources)
         else if (q.isNotEmpty) ...[
@@ -440,58 +489,66 @@ extension _Library on _Shell {
     ),
   );
 
-  Widget empty() => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 42),
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 130,
-          height: 130,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: RadialGradient(
-              colors: [
-                c.primary,
-                c.primary,
-                c.primarySoft,
-                c.surfaceVariant,
-                c.primarySoft,
-              ],
-              stops: const [0, .27, .28, .72, 1],
-            ),
+  Widget empty() => !mobile
+      ? desktopEmpty()
+      : Padding(
+          padding: const EdgeInsets.symmetric(vertical: 42),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 130,
+                height: 130,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      c.primary,
+                      c.primary,
+                      c.primarySoft,
+                      c.surfaceVariant,
+                      c.primarySoft,
+                    ],
+                    stops: const [0, .27, .28, .72, 1],
+                  ),
+                ),
+                child: Icon(
+                  Icons.music_note_rounded,
+                  color: c.onPrimary,
+                  size: 25,
+                ),
+              ),
+              const SizedBox(height: 20),
+              text(t('把音乐带进来', 'Bring your music in'), size: 22, bold: true),
+              const SizedBox(height: 16),
+              if (a.supportsDeviceMusic)
+                FilledButton.icon(
+                  onPressed: () => guard(() => a.addRoot('@media')),
+                  icon: const Icon(Icons.audio_file),
+                  label: Text(t('读取系统媒体库', 'Import device music')),
+                ),
+              FilledButton.tonalIcon(
+                onPressed: addFolder,
+                icon: const Icon(Icons.create_new_folder_outlined),
+                label: Text(t('添加音乐文件夹', 'Add music folder')),
+              ),
+              TextButton.icon(
+                onPressed: migrate,
+                icon: const Icon(Icons.move_down_rounded),
+                label: Text(t('从其他播放器迁入', 'From other players')),
+              ),
+              if (a.failed > 0)
+                TextButton(
+                  onPressed: () => go(8),
+                  child: Text(t('查看扫描问题', 'Review scan issues')),
+                ),
+            ],
           ),
-          child: Icon(Icons.music_note_rounded, color: c.onPrimary, size: 25),
-        ),
-        const SizedBox(height: 20),
-        text(t('把音乐带进来', 'Bring your music in'), size: 22, bold: true),
-        const SizedBox(height: 16),
-        if (a.supportsDeviceMusic)
-          FilledButton.icon(
-            onPressed: () => guard(() => a.addRoot('@media')),
-            icon: const Icon(Icons.audio_file),
-            label: Text(t('读取系统媒体库', 'Import device music')),
-          ),
-        FilledButton.tonalIcon(
-          onPressed: addFolder,
-          icon: const Icon(Icons.create_new_folder_outlined),
-          label: Text(t('添加音乐文件夹', 'Add music folder')),
-        ),
-        TextButton.icon(
-          onPressed: migrate,
-          icon: const Icon(Icons.move_down_rounded),
-          label: Text(t('从其他播放器迁入', 'From other players')),
-        ),
-        if (a.failed > 0)
-          TextButton(
-            onPressed: () => go(8),
-            child: Text(t('查看扫描问题', 'Review scan issues')),
-          ),
-      ],
-    ),
-  );
+        );
+
   Widget strip(List<Song> list) {
+    if (!mobile) return desktopStrip(list);
     final width = mobile ? 126.0 : 146.0;
     return SizedBox(
       // Two lines of text below the cover grow with the system font size.
@@ -527,6 +584,16 @@ extension _Library on _Shell {
   Widget home() {
     final hour = DateTime.now().hour;
     final recent = byKeys(d.recent);
+    if (!mobile) {
+      return desktopHome(
+        hour < 12
+            ? t('上午好', 'Good morning')
+            : hour < 18
+            ? t('下午好', 'Good afternoon')
+            : t('晚上好', 'Good evening'),
+        recent,
+      );
+    }
     final totals = a.librarySummary;
     final stats = [
       ('${a.local.length}', t('首歌曲', a.local.length == 1 ? 'Song' : 'Songs')),
@@ -649,170 +716,170 @@ extension _Library on _Shell {
     redraw();
   }
 
-  Future<void> menu(Song s, {String? item, List<Song>? selection}) =>
-      guard(() async {
-        final all = selection ?? [s], list = mix;
-        final shared = all.any((track) => track.key.startsWith('lan:'));
-        final original = list != null && item != null
-            ? await a.collections.original(list.id, item, s.key)
-            : null;
-        if (!mounted) return;
-        final batch = all.length > 1;
-        final played = a.personal.played(s);
-        final downloads = all.where(a.downloads.downloadable).length;
-        final transferable = all.where((track) => track.path != null).length;
-        final editable = all.where(canEditTags).length;
-        final title = batch
-            ? t('${all.length} 首歌曲', '${all.length} tracks')
-            : s.title;
-        String count(String label, int n) =>
-            batch && n != all.length ? '$label ($n/${all.length})' : label;
-        final action = await choose(title, {
-          'next': t('下一首播放', 'Play next'),
-          'queue': t('加入队列', 'Add to queue'),
-          if (!shared) 'like': t('切换喜欢', 'Toggle like'),
-          if (!batch && a.personal.isEpisode(s))
-            'played': played
-                ? t('标记为未听', 'Mark unplayed')
-                : t('标记为已听', 'Mark played'),
-          if (!shared) 'list': t('加入歌单', 'Add to playlist'),
-          if (list != null && item != null)
-            'rematch': t('切换音源或重新匹配', 'Switch source or rematch'),
-          if (original != null && a.songs[original] != null)
-            'restore': t('恢复原曲目', 'Restore original track'),
-          if (selection == null && s.qualities.isNotEmpty)
-            'quality': t('选择音质', 'Choose quality'),
-          if (selection == null && s.key == d.current?.key)
-            'listening': t('播放与歌词', 'Playback and lyrics'),
-          if (downloads > 0) 'download': count(nav[5].$2, downloads),
-          if (transferable > 0)
-            'send': count(t('发送到设备', 'Send to device'), transferable),
-          if (!batch && !shared && s.path == null && s.plugin == null)
-            'fetch': t('从对方设备获取', 'Get from device'),
-          if (list != null && item != null)
-            'remove': t('移出歌单', 'Remove from playlist'),
-          if (editable > 0) 'tags': count(t('编辑标签', 'Edit tags'), editable),
-          if (!batch) 'info': t('歌曲信息', 'Track info'),
-        });
-        if (action == null) return;
-        switch (action) {
-          case 'quality':
-            final track = await chooseQuality(s);
-            if (track != null) await d.replace([track]);
-          case 'listening':
-            await playbackOptions(s);
-          case 'played':
-            await a.personal.markPlayed(s, !played);
-          case 'tags':
-            await editTags(all.where(canEditTags).toList());
-          case 'rematch':
-            rematching = (list: list!.id, item: item!, original: s);
-            searchKind = 'tracks';
-            query.text = s.title;
-            go(1);
-            search(s.title);
-          case 'restore':
-            final previous = a.songs[original]!;
-            if (await confirm(
-              t('恢复原曲目？', 'Restore original track?'),
-              previous.title,
-            )) {
-              await a.collections.rematch(
-                list!.id,
-                item!,
-                s.key,
-                previous,
-                restoring: true,
-              );
-            }
-          case 'next':
-          case 'queue':
-            await d.enqueueAll(all, next: action == 'next');
-          case 'like':
-            await a.journal.toggleLikes(all);
-            for (final song in all) {
-              a.songs.putIfAbsent(song.key, () => song);
-            }
-          case 'list':
-            final id = await choose(t('加入歌单', 'Add to playlist'), {
-              for (final l in orderedLists) l.id: l.name,
-              '+': t('新建歌单', 'New playlist'),
-            });
-            if (id == null) return;
-            String dest = id;
-            if (id == '+') {
-              final name = await ask(t('新建歌单', 'New playlist'));
-              if (name == null) return;
-              dest = uid();
-              await a.journal.edit('create', list: dest, name: name);
-            }
-            for (final song in all) {
-              a.songs[song.key] = song;
-            }
-            await a.journal.addSongs(dest, all);
-          case 'remove':
-            await a.journal.edit('remove', list: list!.id, item: item);
-          case 'download':
-            for (final song in all) {
-              await a.downloads.add(song);
-            }
-            go(5);
-          case 'fetch':
-          case 'send':
-            await sendFiles(all, fetch: action == 'fetch');
-          case 'info':
-            if (!mounted) return;
-            await showDialog<void>(
-              context: context,
-              builder: (ctx) => AlertDialog(
-                title: Text(
-                  s.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                content: SizedBox(
-                  width: 440,
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Center(child: cover(s, 112)),
-                        const SizedBox(height: 14),
-                        SelectableText(trackDescription(s)),
-                        FutureBuilder<List<Lyric>>(
-                          future: a.fetchLyrics(s),
-                          builder: (_, snapshot) {
-                            final lines = snapshot.data;
-                            if (lines == null || lines.isEmpty) {
-                              return const SizedBox.shrink();
-                            }
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                section(t('歌词', 'Lyrics')),
-                                SelectableText(
-                                  lines.map((line) => line.text).join('\n'),
-                                ),
-                              ],
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: Text(t('关闭', 'Close')),
-                  ),
-                ],
-              ),
-            );
+  Future<void> menu(
+    Song s, {
+    String? item,
+    List<Song>? selection,
+    Offset? anchor,
+  }) => guard(() async {
+    final all = selection ?? [s], list = mix;
+    final shared = all.any((track) => track.key.startsWith('lan:'));
+    final original = list != null && item != null
+        ? await a.collections.original(list.id, item, s.key)
+        : null;
+    if (!mounted) return;
+    final batch = all.length > 1;
+    final played = a.personal.played(s);
+    final downloads = all.where(a.downloads.downloadable).length;
+    final transferable = all.where((track) => track.path != null).length;
+    final editable = all.where(canEditTags).length;
+    final title = batch
+        ? t('${all.length} 首歌曲', '${all.length} tracks')
+        : s.title;
+    String count(String label, int n) =>
+        batch && n != all.length ? '$label ($n/${all.length})' : label;
+    final action = await choose(title, {
+      'next': t('下一首播放', 'Play next'),
+      'queue': t('加入队列', 'Add to queue'),
+      if (!shared) 'like': t('切换喜欢', 'Toggle like'),
+      if (!batch && a.personal.isEpisode(s))
+        'played': played
+            ? t('标记为未听', 'Mark unplayed')
+            : t('标记为已听', 'Mark played'),
+      if (!shared) 'list': t('加入歌单', 'Add to playlist'),
+      if (list != null && item != null)
+        'rematch': t('切换音源或重新匹配', 'Switch source or rematch'),
+      if (original != null && a.songs[original] != null)
+        'restore': t('恢复原曲目', 'Restore original track'),
+      if (selection == null && s.qualities.isNotEmpty)
+        'quality': t('选择音质', 'Choose quality'),
+      if (selection == null && s.key == d.current?.key)
+        'listening': t('播放与歌词', 'Playback and lyrics'),
+      if (downloads > 0) 'download': count(nav[5].$2, downloads),
+      if (transferable > 0)
+        'send': count(t('发送到设备', 'Send to device'), transferable),
+      if (!batch && !shared && s.path == null && s.plugin == null)
+        'fetch': t('从对方设备获取', 'Get from device'),
+      if (list != null && item != null)
+        'remove': t('移出歌单', 'Remove from playlist'),
+      if (editable > 0) 'tags': count(t('编辑标签', 'Edit tags'), editable),
+      if (!batch) 'info': t('歌曲信息', 'Track info'),
+    }, anchor: anchor);
+    if (action == null) return;
+    switch (action) {
+      case 'quality':
+        final track = await chooseQuality(s);
+        if (track != null) await d.replace([track]);
+      case 'listening':
+        await playbackOptions(s);
+      case 'played':
+        await a.personal.markPlayed(s, !played);
+      case 'tags':
+        await editTags(all.where(canEditTags).toList());
+      case 'rematch':
+        rematching = (list: list!.id, item: item!, original: s);
+        searchKind = 'tracks';
+        query.text = s.title;
+        go(1);
+        search(s.title);
+      case 'restore':
+        final previous = a.songs[original]!;
+        if (await confirm(
+          t('恢复原曲目？', 'Restore original track?'),
+          previous.title,
+        )) {
+          await a.collections.rematch(
+            list!.id,
+            item!,
+            s.key,
+            previous,
+            restoring: true,
+          );
         }
-        chosen.clear();
-      });
+      case 'next':
+      case 'queue':
+        await d.enqueueAll(all, next: action == 'next');
+      case 'like':
+        await a.journal.toggleLikes(all);
+        for (final song in all) {
+          a.songs.putIfAbsent(song.key, () => song);
+        }
+      case 'list':
+        final id = await choose(t('加入歌单', 'Add to playlist'), {
+          for (final l in orderedLists) l.id: l.name,
+          '+': t('新建歌单', 'New playlist'),
+        });
+        if (id == null) return;
+        String dest = id;
+        if (id == '+') {
+          final name = await ask(t('新建歌单', 'New playlist'));
+          if (name == null) return;
+          dest = uid();
+          await a.journal.edit('create', list: dest, name: name);
+        }
+        for (final song in all) {
+          a.songs[song.key] = song;
+        }
+        await a.journal.addSongs(dest, all);
+      case 'remove':
+        await a.journal.edit('remove', list: list!.id, item: item);
+      case 'download':
+        for (final song in all) {
+          await a.downloads.add(song);
+        }
+        go(5);
+      case 'fetch':
+      case 'send':
+        await sendFiles(all, fetch: action == 'fetch');
+      case 'info':
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(s.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+            content: SizedBox(
+              width: 440,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Center(child: cover(s, 112)),
+                    const SizedBox(height: 14),
+                    SelectableText(trackDescription(s)),
+                    FutureBuilder<List<Lyric>>(
+                      future: a.fetchLyrics(s),
+                      builder: (_, snapshot) {
+                        final lines = snapshot.data;
+                        if (lines == null || lines.isEmpty) {
+                          return const SizedBox.shrink();
+                        }
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            section(t('歌词', 'Lyrics')),
+                            SelectableText(
+                              lines.map((line) => line.text).join('\n'),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(t('关闭', 'Close')),
+              ),
+            ],
+          ),
+        );
+    }
+    chosen.clear();
+  });
   Widget heart(Song s, {OmniColors? colors}) {
     if (s.key.startsWith('lan:')) return const SizedBox.shrink();
     final liked = a.journal.likes.contains(s.key);
@@ -825,12 +892,108 @@ extension _Library on _Shell {
     );
   }
 
+  Widget _musicLink(Song song, {required bool artist}) {
+    final label = artist ? song.artist : song.album;
+    if (label.trim().isEmpty || song.path == null || chosen.isNotEmpty) {
+      return text(
+        label.isEmpty ? '—' : label,
+        size: 13,
+        color: c.textSecondary,
+      );
+    }
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: _LibraryHover(
+        builder: (hovered) => InkWell(
+          onTap: () {
+            final related = a.local
+                .where(
+                  (track) => (artist ? track.artist : track.album) == label,
+                )
+                .toList();
+            if (related.isEmpty) return;
+            detail = related;
+            go(11, name: label);
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 13,
+                color: hovered ? c.primary : c.textSecondary,
+                decoration: hovered ? TextDecoration.underline : null,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _columnTitle(int column, String label, {bool clock = false}) {
+    final sortable = page == 2 && group == 0;
+    final active = sortable && sort == column;
+    final color = active ? c.primary : c.textSecondary;
+    final title = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (clock)
+          Icon(Icons.schedule_rounded, size: 15, color: color)
+        else
+          Flexible(child: text(label, size: 12, color: color)),
+        if (active)
+          Icon(
+            _descending ? Icons.arrow_downward : Icons.arrow_upward,
+            size: 14,
+            color: color,
+          ),
+      ],
+    );
+    if (!sortable) return title;
+    return Semantics(
+      button: true,
+      selected: active,
+      child: Tooltip(
+        message: active && !_descending
+            ? t('按$label降序排列', 'Sort by $label descending')
+            : t('按$label升序排列', 'Sort by $label ascending'),
+        child: InkWell(
+          onTap: () {
+            _descending = active && !_descending;
+            sort = column;
+            _rangeAnchor = null;
+            redraw();
+          },
+          child: Align(
+            alignment: clock ? Alignment.centerRight : Alignment.centerLeft,
+            child: title,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget row(List<Song> list, int i, {String? item}) {
     final song = list[i], active = song.key == d.current?.key;
     final selected = chosen.contains(song.key);
     final missing = !a.playable(song);
     void select() {
-      if (!chosen.add(song.key)) chosen.remove(song.key);
+      final keys = HardwareKeyboard.instance;
+      final from = !mobile && keys.isShiftPressed && _rangeAnchor != null
+          ? list.indexWhere((entry) => entry.key == _rangeAnchor)
+          : -1;
+      if (from >= 0) {
+        if (!keys.isMetaPressed && !keys.isControlPressed) chosen.clear();
+        for (int n = math.min(from, i); n <= math.max(from, i); n++) {
+          chosen.add(list[n].key);
+        }
+      } else {
+        if (!chosen.add(song.key)) chosen.remove(song.key);
+        _rangeAnchor = chosen.isEmpty ? null : song.key;
+      }
       redraw();
     }
 
@@ -839,8 +1002,150 @@ extension _Library on _Shell {
         menu(song, item: item);
         return;
       }
-      rememberSearch(query.text);
+      if (page == 1) rememberSearch(query.text);
       guard(() => d.replace(list, i));
+    }
+
+    if (!mobile) {
+      return LayoutBuilder(
+        builder: (_, bounds) => _LibraryHover(
+          builder: (hovered) => Material(
+            color: selected || active
+                ? c.primarySoft
+                : hovered
+                ? c.surfaceVariant.withValues(alpha: .75)
+                : c.surface.withValues(alpha: 0),
+            borderRadius: BorderRadius.circular(a.skin.radius * .45),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: select,
+              onDoubleTap: () {
+                chosen.clear();
+                play();
+              },
+              onLongPress: select,
+              onSecondaryTapDown: (event) => menu(
+                song,
+                item: item,
+                anchor: event.globalPosition,
+                selection: selected && chosen.length > 1
+                    ? list.where((entry) => chosen.contains(entry.key)).toList()
+                    : null,
+              ),
+              child: SizedBox(
+                height:
+                    math.max(58, a.skin.height) +
+                    math.max(
+                      0,
+                      MediaQuery.textScalerOf(context).scale(34) - 34,
+                    ),
+                child: Row(
+                  children: [
+                    const SizedBox(width: 4),
+                    SizedBox(
+                      width: 38,
+                      child: IconButton(
+                        tooltip: t('播放', 'Play'),
+                        onPressed: play,
+                        icon: active
+                            ? Icon(
+                                Icons.graphic_eq_rounded,
+                                size: 18,
+                                color: c.primary,
+                              )
+                            : hovered
+                            ? Icon(
+                                Icons.play_arrow_rounded,
+                                size: 21,
+                                color: c.primary,
+                              )
+                            : text(
+                                '${i + 1}',
+                                size: 12,
+                                color: c.textSecondary,
+                              ),
+                      ),
+                    ),
+                    if (selected)
+                      SizedBox.square(
+                        dimension: 36,
+                        child: Icon(
+                          Icons.check_circle_rounded,
+                          size: 22,
+                          color: c.primary,
+                        ),
+                      )
+                    else
+                      cover(song, 36),
+                    const SizedBox(width: 13),
+                    Expanded(
+                      flex: 4,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          text(
+                            song.title,
+                            size: 14,
+                            bold: active,
+                            color: active ? c.primary : c.text,
+                          ),
+                          if (bounds.maxWidth < 700 || missing) ...[
+                            const SizedBox(height: 3),
+                            text(
+                              missing
+                                  ? t('不在本机', 'Not on this device')
+                                  : song.artist,
+                              size: 12,
+                              color: c.textSecondary,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    if (bounds.maxWidth >= 700) ...[
+                      Expanded(flex: 2, child: _musicLink(song, artist: true)),
+                      const SizedBox(width: 16),
+                      Expanded(flex: 3, child: _musicLink(song, artist: false)),
+                      const SizedBox(width: 12),
+                    ],
+                    if (a.personal.played(song))
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: Icon(
+                          Icons.check_circle_outline,
+                          size: 17,
+                          color: c.primary,
+                          semanticLabel: t('已听', 'Played'),
+                        ),
+                      ),
+                    heart(song),
+                    SizedBox(
+                      width: 52,
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: text(
+                          timeLabel(song.ms),
+                          size: 12,
+                          color: c.textSecondary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    icon(
+                      Icons.more_horiz,
+                      () => menu(song, item: item),
+                      t('更多', 'More'),
+                    ),
+                    if (item != null) const SizedBox(width: 36),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
     }
 
     final child = Material(
@@ -974,6 +1279,7 @@ extension _Library on _Shell {
       a.libraryVersion,
       filter,
       sort,
+      _descending,
       filter?.liked == true ? Object.hashAll(a.journal.likes) : 0,
       (filter?.minPlays ?? 0) > 0 ? d.playRevision : 0,
       (filter?.days ?? 0) > 0 ? now() ~/ Duration.millisecondsPerMinute : 0,
@@ -987,8 +1293,18 @@ extension _Library on _Shell {
           rankByPlays: false,
         ) ??
         List<Song>.of(a.local);
-    if (sort == 1) result.sort((a, b) => a.title.compareTo(b.title));
-    if (sort == 2) result.sort((a, b) => a.ms.compareTo(b.ms));
+    if (sort != 0) {
+      result.sort((a, b) {
+        final difference = switch (sort) {
+          2 => a.ms.compareTo(b.ms),
+          3 => a.artist.toLowerCase().compareTo(b.artist.toLowerCase()),
+          4 => a.album.toLowerCase().compareTo(b.album.toLowerCase()),
+          _ => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+        };
+        if (difference != 0) return _descending ? -difference : difference;
+        return a.title.compareTo(b.title);
+      });
+    }
     filterRevision = revision;
     return filteredSongs = result;
   }
@@ -1114,6 +1430,36 @@ extension _Library on _Shell {
                   pl?.name ?? place.name ?? (page < 10 ? nav[page].$2 : '—'),
                   [
                     if (page == 2) ...[
+                      if (!mobile) ...[
+                        TextButton.icon(
+                          onPressed: importPlaylist,
+                          icon: const Icon(Icons.playlist_add, size: 18),
+                          label: Text(t('导入歌单', 'Import playlist')),
+                        ),
+                        PopupMenuButton<int>(
+                          tooltip: t('曲库工具', 'Library tools'),
+                          icon: const Icon(Icons.more_horiz),
+                          onSelected: (value) {
+                            if (value == 0) duplicateTracks();
+                            if (value == 1) migrate();
+                            if (value == 2) go(13);
+                          },
+                          itemBuilder: (_) => [
+                            PopupMenuItem(
+                              value: 0,
+                              child: Text(t('重复曲目', 'Duplicates')),
+                            ),
+                            PopupMenuItem(
+                              value: 1,
+                              child: Text(t('从其他播放器迁入', 'From other players')),
+                            ),
+                            PopupMenuItem(
+                              value: 2,
+                              child: Text(t('智能歌单', 'Smart playlists')),
+                            ),
+                          ],
+                        ),
+                      ],
                       icon(
                         Icons.create_new_folder_outlined,
                         addFolder,
@@ -1131,13 +1477,17 @@ extension _Library on _Shell {
                         color: filter == null ? null : c.primary,
                       ),
                       icon(Icons.sort, () async {
-                        sort =
-                            await choose(t('排序', 'Sort'), {
-                              0: t('添加时间', 'Date added'),
-                              1: t('名称', 'Title'),
-                              2: t('时长', 'Duration'),
-                            }) ??
-                            sort;
+                        final value = await choose(t('排序', 'Sort'), {
+                          0: t('添加时间', 'Date added'),
+                          1: t('名称', 'Title'),
+                          2: t('时长', 'Duration'),
+                          if (!mobile) 3: t('按艺人', 'By artist'),
+                          if (!mobile) 4: t('按专辑', 'By album'),
+                        });
+                        if (value == null || !mounted) return;
+                        sort = value;
+                        _descending = false;
+                        _rangeAnchor = null;
                         redraw();
                       }, t('排序', 'Sort')),
                     ],
@@ -1174,7 +1524,7 @@ extension _Library on _Shell {
                     onLongPress: () => manageList(l),
                   ),
               ],
-              if (page == 2)
+              if (page == 2 && mobile)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Wrap(
@@ -1231,6 +1581,8 @@ extension _Library on _Shell {
                         selected: e.key == group,
                         label: Text(e.value),
                         onSelected: (_) {
+                          chosen.clear();
+                          _rangeAnchor = null;
                           group = e.key;
                           redraw();
                         },
@@ -1288,9 +1640,52 @@ extension _Library on _Shell {
                         padding: const EdgeInsets.symmetric(vertical: 24),
                         child: Text(t('没有符合条件的歌曲', 'No matching tracks')),
                       ),
+              if (!mobile && list.isEmpty && page != 2)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 40),
+                  child: Column(
+                    children: [
+                      Icon(
+                        page == 3
+                            ? Icons.favorite_border
+                            : page == 4
+                            ? Icons.history
+                            : Icons.queue_music,
+                        color: c.textSecondary,
+                        size: 44,
+                      ),
+                      const SizedBox(height: 16),
+                      text(
+                        switch (page) {
+                          3 => t(
+                            '点亮歌曲旁的爱心，就能在这里找到它',
+                            'Like a song to save it here',
+                          ),
+                          4 => t(
+                            '听过的歌曲会出现在这里',
+                            'Tracks you play will appear here',
+                          ),
+                          _ => t('这里还没有歌曲', 'No tracks here yet'),
+                        },
+                        size: 16,
+                        bold: true,
+                      ),
+                      const SizedBox(height: 20),
+                      FilledButton.icon(
+                        onPressed: () => go(1),
+                        icon: const Icon(Icons.search),
+                        label: Text(t('去找歌', 'Find music')),
+                      ),
+                    ],
+                  ),
+                ),
               if (list.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  padding: EdgeInsets.symmetric(
+                    vertical: !mobile && MediaQuery.sizeOf(context).height < 660
+                        ? 5
+                        : 12,
+                  ),
                   child: Row(
                     children: [
                       FilledButton.icon(
@@ -1370,6 +1765,55 @@ extension _Library on _Shell {
             ],
           ),
         ),
+        if (!mobile && groups.isEmpty && list.isNotEmpty)
+          SliverToBoxAdapter(
+            child: LayoutBuilder(
+              builder: (_, bounds) => Container(
+                height: 38,
+                margin: const EdgeInsets.only(bottom: 6),
+                decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: c.border)),
+                ),
+                child: Row(
+                  children: [
+                    const SizedBox(width: 42),
+                    const SizedBox(width: 49),
+                    Expanded(
+                      flex: 4,
+                      child: _columnTitle(1, t('歌曲名称', 'Title')),
+                    ),
+                    const SizedBox(width: 12),
+                    if (bounds.maxWidth >= 700) ...[
+                      Expanded(
+                        flex: 2,
+                        child: _columnTitle(3, t('艺人名称', 'Artist')),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        flex: 3,
+                        child: _columnTitle(4, t('专辑名称', 'Album')),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    const SizedBox(width: 40),
+                    SizedBox(
+                      width: 52,
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: _columnTitle(
+                          2,
+                          t('时长', 'Duration'),
+                          clock: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 46),
+                    if (pl != null) const SizedBox(width: 36),
+                  ],
+                ),
+              ),
+            ),
+          ),
         if (groups.isNotEmpty)
           groupedRows(groups)
         else if (pl == null)

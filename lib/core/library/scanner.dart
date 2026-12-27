@@ -48,9 +48,12 @@ String trackKey(String title, String artist, String album, int ms) {
 
 bool matches(Song s, String query) {
   final q = normalize(query);
-  return q.isEmpty ||
-      normalize('${s.title} ${s.artist} ${s.album} ${s.searchInitials}')
-          .contains(q);
+  if (q.isEmpty) return true;
+  final fields = normalize(
+    '${s.title} ${s.artist} ${s.album} ${s.searchInitials}',
+  );
+  if (!q.contains(' ')) return fields.contains(q);
+  return q.split(' ').every(fields.contains);
 }
 
 List<String>? _genres(AudioMetadata? tag) {

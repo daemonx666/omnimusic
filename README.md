@@ -8,6 +8,18 @@ OmniMusic 是一款以本地曲库为主的开源音乐播放器。无需注册�
 
 [验证记录](docs/verification.md) · [开发进度](docs/progress.md) · [首版规格](docs/specs/2026-12-11-omnimusic-v1.md) · [架构说明](docs/architecture.md)
 
+## 在 Mac 上听自己的音乐
+
+[下载 Mac 通用预览包](https://github.com/daemonx666/omnimusic/releases)（Apple 芯片与 Intel）。当前使用临时签名，未经 Apple 公证，实机验证限于 Apple 芯片。
+
+选一个音乐文件夹，OmniMusic 就能按专辑和艺人整理曲库。用 ⌘ F 搜索，在结果里选「下一首播放」，可以保留原来的队列。想离线找歌时，开启「仅搜本地」，搜索词就不会发给音源插件和个人服务器。
+
+![Mac 端深色首页，使用演示曲库渲染](docs/evidence/mac-desktop/home-1280.png)
+
+[Mac 使用指南、浅色界面和验收范围](mac-guide.md)
+
+## Android 界面
+
 以下是 Android 35 模拟器上的实际画面。曲库使用专门生成的测试文件。
 
 | 首页 | 正在播放 | 家庭共享曲库 |
@@ -74,7 +86,7 @@ flutter build apk --debug
 
 ## 后续开发
 
-[路线图](docs/roadmap.md)列出功能范围和验收标准。[进度清单](docs/progress.md)记录开发、验证和仍需外部条件的项目。这里的功能说明以当前源码为准，未发布安装包。
+[路线图](docs/roadmap.md)列出功能范围和验收标准。[进度清单](docs/progress.md)记录开发、验证和仍需外部条件的项目。这里的功能说明以当前源码为准。各版本的安装包和校验文件见 [GitHub Releases](https://github.com/daemonx666/omnimusic/releases)。
 
 ## 许可
 

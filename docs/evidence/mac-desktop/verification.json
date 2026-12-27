@@ -1,0 +1,73 @@
+{
+  "date": "2026-12-27",
+  "host": "macOS 26.7.4 arm64",
+  "source": "working tree based on c4dbdf6",
+  "release": {
+    "flutter": "3.50.3",
+    "dart": "3.14.3",
+    "engine": "95122026668d749d712dbdb069255e7385e5029f",
+    "architectures": [
+      "arm64",
+      "x86_64"
+    ],
+    "testedHardware": [
+      "arm64"
+    ],
+    "signature": "ad hoc",
+    "notarized": false,
+    "archive": "OmniMusic-Mac-Preview.zip",
+    "bytes": 40177175,
+    "sha256": "cc27c82bc094a6260470027c983d47419409a13b0199c60b8b4f7e76bc49d346",
+    "archiveRoundTrip": {
+      "files": 83,
+      "symbolicLinks": 48,
+      "matchesOriginal": true,
+      "deepStrictSignatureValid": true
+    }
+  },
+  "tests": {
+    "flutter": "3.50.1",
+    "analyze": "clean",
+    "formatFiles": 133,
+    "passed": 279,
+    "skipped": 6,
+    "skips": [
+      "Set CATALOG_DAV_LIVE=1 and CATALOG_DAV_URL for the isolated loopback fixture.",
+      "Set CATALOG_RSS_LIVE=1 to read the public NASA podcast feed.",
+      "Set OMNIMUSIC_LOCALSEND_CORE to the official LocalSend core checkout.",
+      "Set OMNIMUSIC_LOCALSEND_CORE to the official LocalSend core checkout.",
+      "Set JELLYFIN_LIVE=1 for an isolated loopback service.",
+      "Set NAVIDROME_LIVE=1 for the isolated loopback service."
+    ],
+    "nativePlayback": {
+      "passed": 20,
+      "fixture": "Isolated framework copies with loader-relative rpath and ad hoc signing for Flutter tests. No changes to the release frameworks.",
+      "frames": 98482,
+      "boundary": 48173,
+      "maxSampleDelta": 0
+    }
+  },
+  "qa": {
+    "data": "12 synthetic silent FLAC files in a separate app container",
+    "albums": 4,
+    "artists": 4,
+    "queueBeforeInsert": 12,
+    "afterRestart": 13,
+    "historyCount": 2,
+    "search": "Lake North",
+    "localMatches": 3,
+    "sqliteQuickCheck": "ok",
+    "checks": [
+      "folder selector",
+      "playback time advances",
+      "play next",
+      "mini player",
+      "restore main window",
+      "settings",
+      "cold restart",
+      "Command-F",
+      "space in search",
+      "local search filter"
+    ]
+  }
+}
