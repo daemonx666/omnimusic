@@ -12,6 +12,15 @@ import 'package:omnimusic/core/transfer/lan.dart';
 import 'package:omnimusic/main.dart';
 import 'package:omnimusic/workspace.dart';
 
+// Exercise the desktop layout on every CI host, including Linux where the
+// native macOS and Windows integrations are normally unavailable.
+class _DesktopWorkspace extends Workspace {
+  _DesktopWorkspace(super.db, super.home);
+
+  @override
+  bool get desktop => true;
+}
+
 void main() {
   for (final size in [const Size(800, 540), const Size(1280, 800)]) {
     testWidgets('desktop navigation, focus and queue $size', (tester) async {
@@ -19,7 +28,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      final app = Workspace(Store.memory(), Directory.systemTemp.path);
+      final app = _DesktopWorkspace(Store.memory(), Directory.systemTemp.path);
       await tester.runAsync(() => app.db.read('app', 'settings'));
       app.settings.addAll({'language': 'zh', 'folder': app.home});
       app.plugins = Plugins(app.db, app.home, app.changed, (_) {}, app.log);
