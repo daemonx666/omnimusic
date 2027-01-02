@@ -1,6 +1,49 @@
 # OmniMusic
 
-OmniMusic 是一款以本地曲库为主的开源音乐播放器。无需注册，可离线播放，也能按需连接个人音乐服务器、安装第三方插件或在局域网内共享歌曲。Flutter 工程覆盖 macOS、Android、Windows 和 iOS，各端验收状态见[平台记录](docs/platforms.md)。
+OmniMusic 是以本地曲库为主的开源音乐播放器。当前主线用 Go 和 NSGo 构建 macOS、Windows、Android 与 iOS 客户端。无需注册，导入自己的文件后可以离线听歌。
+
+![OmniMusic 原生桌面首页，使用测试曲库](docs/evidence/nsgo/home.png)
+
+从首页选择文件夹、添加文件，或点击内置的原创短曲试听。点播放条的封面或歌名进入正在播放，点击同步歌词可跳到对应时间。歌曲菜单里的「匹配歌词」「匹配专辑封面」可修正查询、选择在线候选或绑定本地文件。设置中可单独开启自动补全。
+
+## 使用新版
+
+| 功能 | 操作 |
+| --- | --- |
+| 本地曲库 | 扫描音乐文件夹，读取内嵌信息、同名歌词和目录封面。可按艺人、流派、年份、文件夹与播放次数筛选 |
+| 连续听歌 | 从最近播放、每日推荐或歌单开始。可以插入下一首、追加、切换播放模式，重新启动后保留队列与位置 |
+| 管理歌单 | 普通歌单可改名、调整顺序和移出歌曲。智能歌单按条件更新，可以另存为普通歌单 |
+| 从旧版迁移 | 新曲库为空时，在已知的旧版应用目录只读查找并导入 `music.sqlite`。也可在设置中选旧库或恢复 ZIP 备份 |
+| 个人音源 | 通过设置连接已授权的音乐服务器，先读取索引，选择允许导入的曲目后才读取音频 |
+
+[桌面播放页](docs/evidence/nsgo/now-playing.png) · [手机播放页](docs/evidence/nsgo/mobile-player.png) · [同步歌词](docs/evidence/nsgo/mobile-synced.png) · [迁移与验收](docs/nsgo.md) · [四端构建配置](nsgo.yaml) · [原生 CI](.github/workflows/native.yml)
+
+## 构建主线
+
+使用 Go 1.27.5 及 NSGo 0.8.0。依赖锁定在 `go.mod` 和 `go.sum`。在装有 Xcode 的 Mac 上可检查和打包四个目标。
+
+```sh
+go mod download
+go test . ./internal/...
+go tool nsgo dev
+```
+
+```sh
+make check
+make macos
+make windows
+make android
+make ios
+```
+
+安装包和校验文件位于 `build/nsgo/releases`。本地构建没有商店签名。iOS 真机安装需要开发者签名及配置文件。Android 需要 9.0 或以上版本和 ARM64 设备，覆盖安装要求新旧签名一致。先备份旧版曲库，切勿为安装测试包而直接卸载旧版。
+
+旧版代码保留以便回退，旧版的独立插件、局域网互传、均衡器等能力尚未全部迁到新主线。
+
+## Flutter 1.0 历史资料
+
+<details>
+<summary>展开旧版功能、历史验证和开发入口</summary>
 
 当前为开发版，尚未正式发布。本轮新增 CUE 连续播放、SYLT 逐词歌词、组合筛选和播客已听标记，扩展了歌词短片、桌面输出预设和迷你播放器，并提供可离线使用的[插件市场](market/index.html)。[本轮验证](docs/verification.md#本轮功能验证)和[下一轮计划](docs/roadmap.md#下一轮开发顺序)分别列出已核验的范围与后续安排。
 
@@ -87,6 +130,8 @@ flutter build apk --debug
 ## 后续开发
 
 [路线图](docs/roadmap.md)列出功能范围和验收标准。[进度清单](docs/progress.md)记录开发、验证和仍需外部条件的项目。这里的功能说明以当前源码为准。各版本的安装包和校验文件见 [GitHub Releases](https://github.com/daemonx666/omnimusic/releases)。
+
+</details>
 
 ## 许可
 

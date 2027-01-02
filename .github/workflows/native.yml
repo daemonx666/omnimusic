@@ -1,0 +1,55 @@
+name: OmniMusic
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Verify locked dependencies and formatting
+        run: |
+          go mod verify
+          go mod tidy -diff
+          test -z "$(gofmt -l main.go main_test.go internal)"
+      - run: go test -count=1 . ./internal/...
+      - run: go tool nsgo check -target macos_arm64,macos_x64,windows_x64,windows_arm64,android_arm64,ios -jobs 2
+      - run: go tool nsgo test -target macos -timeout 10m -run 'TestDesktopFlow|TestMobileFlow|TestMatchingOnDevice' ./internal/app
+  windows-ui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Exercise native Windows views
+        run: go tool nsgo test -target windows -timeout 10m -run 'TestDesktopFlow|TestMobileFlow|TestMatchingOnDevice' ./internal/app
+  package:
+    needs: [check, windows-ui]
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [macos_universal, windows_x64, windows_arm64, android_arm64, ios]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build native app
+        shell: bash
+        run: |
+          flags=()
+          if [[ "${{ matrix.target }}" == macos_universal ]]; then flags+=(-sign -); fi
+          go tool nsgo build -open=false -target "${{ matrix.target }}" "${flags[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OmniMusic-${{ matrix.target }}
+          path: build/nsgo/releases/omnimusic-*
+          if-no-files-found: error
